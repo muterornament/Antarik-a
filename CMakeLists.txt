@@ -1,17 +1,22 @@
 cmake_minimum_required(VERSION 3.20)
-project(Antariksa VERSION 0.1.0 LANGUAGES CXX)
+project(Antariksa VERSION 0.2.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 enable_testing()
 add_executable(navigation-tests tests/navigation.cpp)
 target_include_directories(navigation-tests PRIVATE src)
+add_executable(state-tests tests/state.cpp)
+target_include_directories(state-tests PRIVATE src)
 # Keep assertions active in Release builds.
 if(MSVC)
-  target_compile_options(navigation-tests PRIVATE /UNDEBUG)
+  target_compile_options(navigation-tests PRIVATE /UNDEBUG /utf-8)
+  target_compile_options(state-tests PRIVATE /UNDEBUG /utf-8)
 else()
   target_compile_options(navigation-tests PRIVATE -UNDEBUG)
+  target_compile_options(state-tests PRIVATE -UNDEBUG)
 endif()
 add_test(NAME navigation COMMAND navigation-tests)
+add_test(NAME state COMMAND state-tests)
 if(WIN32)
   if(NOT WEBVIEW2_SDK)
     message(FATAL_ERROR "Provide -DWEBVIEW2_SDK=path/to/Microsoft.Web.WebView2.1.0.2903.40")
@@ -20,6 +25,10 @@ if(WIN32)
     message(FATAL_ERROR "The preview package targets x64 Windows")
   endif()
   add_executable(Antariksa WIN32 src/browser.cpp)
+  add_executable(render-smoke WIN32 tests/render_smoke.cpp)
+  target_include_directories(render-smoke PRIVATE "${WEBVIEW2_SDK}/build/native/include")
+  target_compile_definitions(render-smoke PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+  target_link_libraries(render-smoke PRIVATE "${WEBVIEW2_SDK}/build/native/x64/WebView2Loader.dll.lib" ole32 oleaut32 user32 shell32 shlwapi version uuid)
   target_include_directories(Antariksa PRIVATE src "${WEBVIEW2_SDK}/build/native/include")
   target_compile_definitions(Antariksa PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
   if(MSVC)
@@ -28,6 +37,10 @@ if(WIN32)
   endif()
   target_link_libraries(Antariksa PRIVATE "${WEBVIEW2_SDK}/build/native/x64/WebView2Loader.dll.lib"
     ole32 oleaut32 user32 gdi32 comctl32 comdlg32 shell32 shlwapi version uuid)
+  add_custom_command(TARGET render-smoke POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "${WEBVIEW2_SDK}/build/native/x64/WebView2Loader.dll"
+      "$<TARGET_FILE_DIR:render-smoke>/WebView2Loader.dll")
   add_custom_command(TARGET Antariksa POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
       "${WEBVIEW2_SDK}/build/native/x64/WebView2Loader.dll"

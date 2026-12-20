@@ -45,6 +45,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $p = Start-Process -FilePath build/Release/Antariksa.exe -ArgumentList '--self-test' -Wait -PassThru
           if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+      - name: Test actual WebView2 HTML CSS and JavaScript
+        shell: pwsh
+        run: |
+          $render = Start-Process -FilePath build/Release/render-smoke.exe -Wait -PassThru
+          if ($render.ExitCode -eq 3) {
+            Write-Warning "WebView2 Runtime unavailable on this runner; physical Windows rendering test required."
+          } elseif ($render.ExitCode -ne 0) {
+            throw "WebView2 rendering smoke test failed with exit code $($render.ExitCode)"
+          } else {
+            Write-Host "WebView2 HTML/CSS/JavaScript/SVG smoke test passed"
+          }
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine -> target
       - name: Build Akshaya and generate demo database
         shell: pwsh
         run: |
@@ -87,13 +101,13 @@ jobs:
           Copy-Item build/Release/Antariksa.exe,build/Release/WebView2Loader.dll,engine/target/release/akshaya-search.exe,README.md,LICENSE,assets/web-test.html package
           Copy-Item engine/LICENSE package/AKSHAYA-LICENSE.txt
           Get-ChildItem "$env:WEBVIEW2_SDK" -File | Where-Object { $_.Name -match 'license|notice' } | Copy-Item -Destination package
-          Compress-Archive -Path package/* -DestinationPath Antariksa-0.1.0-windows-x64.zip -Force
-          (Get-FileHash Antariksa-0.1.0-windows-x64.zip -Algorithm SHA256).Hash + '  Antariksa-0.1.0-windows-x64.zip' | Set-Content -Encoding ascii SHA256SUMS.txt
+          Compress-Archive -Path package/* -DestinationPath Antariksa-0.2.0-windows-x64.zip -Force
+          (Get-FileHash Antariksa-0.2.0-windows-x64.zip -Algorithm SHA256).Hash + '  Antariksa-0.2.0-windows-x64.zip' | Set-Content -Encoding ascii SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: Antariksa-0.1.0-windows-x64
+          name: Antariksa-0.2.0-windows-x64
           path: |
-            Antariksa-0.1.0-windows-x64.zip
+            Antariksa-0.2.0-windows-x64.zip
             SHA256SUMS.txt
           if-no-files-found: error
       - name: Publish downloadable preview
@@ -102,10 +116,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view v0.1.0-preview --repo "${{ github.repository }}" 2>$null
+          gh release view v0.2.0-preview --repo "${{ github.repository }}" 2>$null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload v0.1.0-preview Antariksa-0.1.0-windows-x64.zip SHA256SUMS.txt --clobber --repo "${{ github.repository }}"
+            gh release upload v0.2.0-preview Antariksa-0.2.0-windows-x64.zip SHA256SUMS.txt --clobber --repo "${{ github.repository }}"
           } else {
-            gh release create v0.1.0-preview Antariksa-0.1.0-windows-x64.zip SHA256SUMS.txt --target "${{ github.sha }}" --prerelease --title "Antariksa 0.1.0 Windows x64 preview" --notes "Portable Windows x64 prototype. Includes Akshaya Search, a starter index and HTML/CSS/JS smoke-test page. Microsoft Evergreen WebView2 Runtime required. Extract the entire archive before running Antariksa.exe." --repo "${{ github.repository }}"
+            gh release create v0.2.0-preview Antariksa-0.2.0-windows-x64.zip SHA256SUMS.txt --target "${{ github.sha }}" --prerelease --title "Antariksa 0.2.0 Windows x64 preview" --notes "Portable Windows x64 prototype with bookmarks, opt-in history and session restore, tab unloading, downloads, zoom, privacy controls, configurable Akshaya settings, starter index and HTML/CSS/JS test page. Microsoft Evergreen WebView2 Runtime required. Extract the entire archive before running Antariksa.exe." --repo "${{ github.repository }}"
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
