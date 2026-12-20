@@ -54,7 +54,15 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int){
                                             L"document.getElementById('box').textContent==='script passed' && getComputedStyle(document.getElementById('box')).display==='grid' && document.querySelector('svg circle')!==null",
                                             Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
                                                 [](HRESULT status,LPCWSTR json)->HRESULT{
-                                                    finish(SUCCEEDED(status)&&json&&std::wstring(json)==L"true"?0:2);
+                                                    if(FAILED(status)||!json||std::wstring(json)!=L"true"){finish(2);return S_OK;}
+                                                    HRESULT cdp=view->CallDevToolsProtocolMethod(L"Runtime.evaluate",
+                                                        LR"({"expression":"6*7","returnByValue":true})",
+                                                        Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+                                                            [](HRESULT result,LPCWSTR response)->HRESULT{
+                                                                finish(SUCCEEDED(result)&&response&&std::wstring(response).find(L"\"value\":42")!=std::wstring::npos?0:2);
+                                                                return S_OK;
+                                                            }).Get());
+                                                    if(FAILED(cdp))finish(2);
                                                     return S_OK;
                                                 }).Get());
                                         if(FAILED(script))finish(2);

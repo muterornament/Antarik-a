@@ -2,6 +2,7 @@
 #include <commctrl.h>
 #include <commdlg.h>
 #include <shlobj.h>
+#include <shellapi.h>
 #include <shlwapi.h>
 #include <wrl.h>
 #include <WebView2.h>
@@ -13,6 +14,9 @@
 #include <stdexcept>
 #include "navigation.hpp"
 #include "state.hpp"
+#include "win_support.hpp"
+#include "devtools.hpp"
+#include "chrome.hpp"
 
 using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
@@ -22,55 +26,24 @@ enum : UINT { ID_BACK=101,ID_FORWARD,ID_RELOAD,ID_HOME,ID_GO,ID_NEW,ID_CLOSE,ID_
               ID_BOOKMARK,ID_BOOKMARK_CLEAR,ID_HISTORY_TOGGLE,ID_HISTORY_CLEAR,ID_RESTORE_TOGGLE,ID_REOPEN,
               ID_UNLOAD,ID_ZOOM_IN,ID_ZOOM_OUT,ID_ZOOM_RESET,ID_DOWNLOADS,ID_CLEAR_DATA,
               ID_PROFILE_ULTRA,ID_PROFILE_LOW,ID_PROFILE_BALANCED,ID_CRAWL_12,ID_CRAWL_50,ID_CRAWL_100,
-              ID_SEARCH_RESTART,ID_SEARCH_STATUS,ID_CRAWL_CANCEL,ID_ABOUT,ID_TIMER=201,
+              ID_SEARCH_RESTART,ID_SEARCH_STATUS,ID_CRAWL_CANCEL,ID_ABOUT,ID_CONSOLE,ID_EXECUTE,ID_CONSOLE_CLEAR,ID_DOM,ID_SOURCE,ID_CONSOLE_HIDE,ID_LITE,ID_NETWORK,ID_TIMER=201,
               ID_BOOKMARK_BASE=1000,ID_HISTORY_BASE=1200,ID_RECENT_BASE=1500 };
 constexpr size_t MAX_TABS=12;
-std::wstring wide(const std::string& s) {
-    if(s.empty())return {};
-    int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.data(),static_cast<int>(s.size()),nullptr,0);
-    if(n<=0)return {};
-    std::wstring out(n,L'\0');
-    MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.data(),static_cast<int>(s.size()),out.data(),n);
-    return out;
-}
-std::string utf8(const std::wstring& s) {
-    if(s.empty())return {};
-    int n=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,s.data(),static_cast<int>(s.size()),nullptr,0,nullptr,nullptr);
-    if(n<=0)return {};
-    std::string out(n,'\0');
-    WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,s.data(),static_cast<int>(s.size()),out.data(),n,nullptr,nullptr);
-    return out;
-}
-std::wstring text(HWND w) {
-    int n=GetWindowTextLengthW(w);std::wstring s(static_cast<size_t>(n)+1,L'\0');
-    GetWindowTextW(w,s.data(),n+1);s.resize(n);return s;
-}
-std::wstring quote(const std::wstring& s) {
-    std::wstring r=L"\""; size_t slashes=0;
-    for(wchar_t c:s) {
-        if(c==L'\\'){++slashes;continue;}
-        if(c==L'"'){r.append(slashes*2+1,L'\\');r+=c;}
-        else {r.append(slashes,L'\\');r+=c;}
-        slashes=0;
-    } r.append(slashes*2,L'\\');r+=L'"';return r;
-}
-struct Handle {
-    HANDLE value=nullptr;
-    Handle()=default;explicit Handle(HANDLE h):value(h){}
-    Handle(const Handle&)=delete; Handle& operator=(const Handle&)=delete;
-    ~Handle(){reset();}
-    void reset(HANDLE h=nullptr){if(value&&value!=INVALID_HANDLE_VALUE)CloseHandle(value);value=h;}
-    explicit operator bool()const{return value&&value!=INVALID_HANDLE_VALUE;}
-};
 struct Tab {
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2> view;
     std::wstring title=L"New tab",pending=L"about:blank",location;
-    bool closed=false,allow_file=false,attaching=false;
+    bool closed=false,allow_file=false,attaching=false,loading=false,capture=false,console_subscribed=false;
+    unsigned long long generation=0;
+    std::wstring console;
+    ComPtr<ICoreWebView2DevToolsProtocolEventReceiver> console_events;
     ~Tab(){if(controller)controller->Close();}
 };
 struct App {
     HWND window=nullptr,edit=nullptr,tabs_control=nullptr,status=nullptr;
+    HWND console_title=nullptr,console_log=nullptr,console_input=nullptr;
+    HFONT ui_font=nullptr,mono_font=nullptr;
+    bool console_visible=false,console_dirty=false;
     HINSTANCE instance=nullptr;
     std::vector<std::pair<UINT,HWND>> buttons;
     std::vector<std::shared_ptr<Tab>> tabs;
@@ -87,21 +60,81 @@ struct App {
     std::shared_ptr<Tab> current(){return active<tabs.size()?tabs[active]:nullptr;}
     void message(const std::wstring& s){if(status)SetWindowTextW(status,s.c_str());}
     HWND button(UINT id,const wchar_t* name) {
-        HWND h=CreateWindowExW(0,L"BUTTON",name,WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_PUSHBUTTON,
+        HWND h=CreateWindowExW(0,L"BUTTON",name,WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_OWNERDRAW,
             0,0,0,0,window,reinterpret_cast<HMENU>(static_cast<UINT_PTR>(id)),instance,nullptr);
         buttons.push_back({id,h});return h;
     }
     HWND find(UINT id){for(auto [i,w]:buttons)if(i==id)return w;return nullptr;}
-    void font(HWND h){SendMessageW(h,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),TRUE);}
+    void font(HWND h){SendMessageW(h,WM_SETFONT,reinterpret_cast<WPARAM>(ui_font?ui_font:GetStockObject(DEFAULT_GUI_FONT)),TRUE);}
+    HWND panel_control(const wchar_t* cls,const wchar_t* name,DWORD style,DWORD ex=0){
+        auto h=CreateWindowExW(ex,cls,name,WS_CHILD|style,0,0,0,0,window,nullptr,instance,nullptr);
+        font(h);return h;
+    }
+    bool panel_button(UINT id){return id==ID_EXECUTE||id==ID_CONSOLE_CLEAR||id==ID_DOM||id==ID_SOURCE||id==ID_CONSOLE_HIDE||id==ID_NETWORK;}
+    void refresh_console(){
+        auto t=current();if(!console_visible||!console_log)return;console_dirty=false;
+        auto title=L"Developer console  ·  "+(t?t->title:std::wstring(L"No tab"));
+        SetWindowTextW(console_title,title.substr(0,150).c_str());
+        SetWindowTextW(console_log,t?t->console.c_str():L"");
+        SendMessageW(console_log,EM_SETSEL,static_cast<WPARAM>(-1),static_cast<LPARAM>(-1));SendMessageW(console_log,EM_SCROLLCARET,0,0);
+    }
+    void log(const std::shared_ptr<Tab>& t,const std::wstring& line){
+        if(!t||t->closed)return;antariksa::append_console(t->console,line);if(t==current())console_dirty=true;
+    }
+    void capture_console(const std::shared_ptr<Tab>& t,bool enable){
+        if(!t||!t->view||t->capture==enable)return;
+        if(enable&&!t->console_subscribed){
+            if(FAILED(t->view->GetDevToolsProtocolEventReceiver(L"Runtime.consoleAPICalled",&t->console_events))||!t->console_events)return;
+            EventRegistrationToken token{};
+            if(FAILED(t->console_events->add_DevToolsProtocolEventReceived(Callback<ICoreWebView2DevToolsProtocolEventReceivedEventHandler>(
+                [this,weak=std::weak_ptr<Tab>(t)](ICoreWebView2* sender,ICoreWebView2DevToolsProtocolEventReceivedEventArgs* args)->HRESULT{
+                    auto tab=weak.lock();if(closed||!tab||tab->closed||!tab->capture||sender!=tab->view.Get())return S_OK;
+                    LPWSTR json=nullptr;if(SUCCEEDED(args->get_ParameterObjectAsJson(&json))&&json){log(tab,L"console: "+std::wstring(json,std::min<size_t>(wcslen(json),4096)));CoTaskMemFree(json);}return S_OK;
+                }).Get(),&token)))return;
+            t->console_subscribed=true;
+        }
+        t->capture=enable;
+        if(FAILED(t->view->CallDevToolsProtocolMethod(enable?L"Runtime.enable":L"Runtime.disable",L"{}",
+            Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>([](HRESULT,LPCWSTR)->HRESULT{return S_OK;}).Get())))t->capture=false;
+    }
+    void toggle_console(bool visible){
+        console_visible=visible;auto t=current();capture_console(t,visible);layout();refresh_console();
+        if(visible)SetFocus(console_input);else if(t&&t->controller)t->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+    }
+    void evaluate(const std::wstring& expression){
+        auto t=current();if(!t||!t->view||t->loading){message(L"Wait for the active page to finish loading.");return;}
+        if(expression.empty()||expression.size()>4096)return;
+        log(t,L"> "+expression);
+        const auto generation=t->generation;auto view=t->view.Get();auto params=antariksa::evaluate_params(expression);
+        HRESULT hr=t->view->CallDevToolsProtocolMethod(L"Runtime.evaluate",params.c_str(),
+            Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+                [this,weak=std::weak_ptr<Tab>(t),generation,view](HRESULT result,LPCWSTR json)->HRESULT{
+                    auto tab=weak.lock();if(closed||!tab||tab->closed||tab->view.Get()!=view||tab->generation!=generation)return S_OK;
+                    log(tab,FAILED(result)?L"Evaluation failed.":json?L"← "+std::wstring(json,std::min<size_t>(wcslen(json),4096)):L"No result");return S_OK;
+                }).Get());
+        if(FAILED(hr))log(t,L"Could not dispatch evaluation.");
+    }
     void layout(){
-        if(!edit)return; RECT r{}; GetClientRect(window,&r);int w=r.right,h=r.bottom,x=8;
-        for(UINT id:{ID_BACK,ID_FORWARD,ID_RELOAD,ID_HOME}){MoveWindow(find(id),x,8,66,30,TRUE);x+=70;}
-        const int right=6*72+8;int aw=std::max(120,w-x-right);
-        MoveWindow(edit,x,8,aw,30,TRUE);x+=aw+4;
-        for(UINT id:{ID_GO,ID_NEW,ID_CLOSE,ID_DEV,ID_INDEX,ID_OPEN}){MoveWindow(find(id),x,8,68,30,TRUE);x+=72;}
-        MoveWindow(tabs_control,8,44,std::max(0,w-16),29,TRUE);
-        MoveWindow(status,8,std::max(80,h-25),std::max(0,w-16),22,TRUE);
-        RECT bounds{0,76,w,std::max(76,h-28)};
+        if(!edit)return;RECT r{};GetClientRect(window,&r);int w=r.right,h=r.bottom,x=10;
+        MoveWindow(tabs_control,10,7,std::max(0,w-154),33,TRUE);
+        TabCtrl_SetItemSize(tabs_control,std::clamp((w-166)/static_cast<int>(std::max<size_t>(1,tabs.size())),100,212),29);
+        MoveWindow(find(ID_NEW),w-138,7,62,32,TRUE);MoveWindow(find(ID_CLOSE),w-72,7,62,32,TRUE);
+        for(UINT id:{ID_BACK,ID_FORWARD,ID_RELOAD,ID_HOME}){MoveWindow(find(id),x,48,62,32,TRUE);x+=66;}
+        int aw=std::max(100,w-x-338);MoveWindow(edit,x,48,aw,32,TRUE);x+=aw+5;
+        for(UINT id:{ID_GO,ID_BOOKMARK,ID_CONSOLE,ID_INDEX,ID_OPEN}){MoveWindow(find(id),x,48,62,32,TRUE);x+=65;}
+        MoveWindow(status,10,std::max(88,h-25),std::max(0,w-20),22,TRUE);
+        int bottom=std::max(87,h-29),panel=console_visible?std::min(265,std::max(120,(bottom-87)/2)):0;
+        int top=bottom-panel;
+        if(console_visible){
+            MoveWindow(console_title,10,top+3,std::max(0,w-446),27,TRUE);
+            int bx=w-432;for(UINT id:{ID_DOM,ID_SOURCE,ID_NETWORK,ID_CONSOLE_CLEAR,ID_CONSOLE_HIDE}){MoveWindow(find(id),bx,top+2,82,28,TRUE);bx+=85;}
+            MoveWindow(console_log,10,top+34,std::max(0,w-20),std::max(20,panel-72),TRUE);
+            MoveWindow(console_input,10,bottom-32,std::max(0,w-104),28,TRUE);
+            MoveWindow(find(ID_EXECUTE),w-89,bottom-32,79,28,TRUE);
+        }
+        for(HWND control:{console_title,console_log,console_input})if(control)ShowWindow(control,console_visible?SW_SHOW:SW_HIDE);
+        for(auto [id,control]:buttons)if(panel_button(id))ShowWindow(control,console_visible?SW_SHOW:SW_HIDE);
+        RECT bounds{0,87,w,top};
         for(size_t i=0;i<tabs.size();++i)if(tabs[i]->controller){
             tabs[i]->controller->put_Bounds(bounds);
             tabs[i]->controller->put_IsVisible(i==active?TRUE:FALSE);
@@ -111,6 +144,7 @@ struct App {
         auto t=current(); if(!t)return;
         if(GetFocus()!=edit)SetWindowTextW(edit,(t->location.empty()?t->pending:t->location).c_str());
         SetWindowTextW(window,(t->title+L" — Antarikṣa").c_str());
+        refresh_console();
         BOOL back=FALSE,forward=FALSE;
         if(t->view){t->view->get_CanGoBack(&back); t->view->get_CanGoForward(&forward);}
         EnableWindow(find(ID_BACK),back);EnableWindow(find(ID_FORWARD),forward);
@@ -122,13 +156,13 @@ struct App {
         if(t==current())refresh();
     }
     void select(size_t i){
-        if(i>=tabs.size())return;active=i;TabCtrl_SetCurSel(tabs_control,static_cast<int>(i));layout();SetWindowTextW(edit,(tabs[i]->location.empty()?tabs[i]->pending:tabs[i]->location).c_str());refresh();attach(tabs[i]);
+        if(i>=tabs.size())return;auto previous=current();if(previous!=tabs[i]){capture_console(previous,false);if(console_input)SetWindowTextW(console_input,L"");}active=i;TabCtrl_SetCurSel(tabs_control,static_cast<int>(i));layout();SetWindowTextW(edit,(tabs[i]->location.empty()?tabs[i]->pending:tabs[i]->location).c_str());refresh();attach(tabs[i]);capture_console(tabs[i],console_visible);
     }
     std::wstring home()const{return root.empty()?L"about:blank":wide(root+"/");}
     void navigate(std::shared_ptr<Tab> t,const std::wstring& target){
-        if(!t||target.empty())return;t->pending=target;
+        if(!t||target.empty())return;t->pending=target;t->loading=t->view!=nullptr;++t->generation;
         t->allow_file=antariksa::starts(utf8(target),"file:///");
-        if(t->view){if(FAILED(t->view->Navigate(target.c_str())))message(L"Navigation failed.");}
+        if(t->view){if(FAILED(t->view->Navigate(target.c_str()))){t->loading=false;message(L"Navigation failed.");}}
     }
     void go(){
         auto value=utf8(text(edit));if(value.size()>4096){message(L"Address too long.");return;}
@@ -245,7 +279,7 @@ struct App {
         for(size_t i=0;i<tabs.size();++i){
             auto& t=tabs[i];if(i==active||!t->controller)continue;
             if(!t->location.empty())t->pending=t->location;
-            t->controller->Close();t->controller.Reset();t->view.Reset();t->attaching=false;
+            capture_console(t,false);t->controller->Close();t->controller.Reset();t->view.Reset();t->console_events.Reset();t->console_subscribed=false;t->capture=false;t->attaching=false;
             label(t);
         }
         message(L"Inactive WebView controllers released. Tabs will reload on selection.");
@@ -347,6 +381,7 @@ struct App {
         }
     }
     void tick(){
+        if(console_dirty)refresh_console();
         if(dirty&&GetTickCount64()-last_save>1000)save_now();
         drain(search_pipe,boot_output,8192);
         if(search_process&&root.empty()){
@@ -410,7 +445,8 @@ struct App {
                             auto tab=weak.lock();
                             if(!tab||tab->closed){a->put_Cancel(TRUE);return S_OK;}
                             if(antariksa::safe_http(u))tab->allow_file=false;
-                            else if(!(antariksa::starts(u,"file:///")&&tab->allow_file)&&u!="about:blank")a->put_Cancel(TRUE);
+                            else if(!(antariksa::starts(u,"file:///")&&tab->allow_file)&&u!="about:blank"){a->put_Cancel(TRUE);tab->loading=false;return S_OK;}
+                            tab->loading=true;++tab->generation;
                         }return S_OK;
                     }).Get(),&token);
                 t->view->add_SourceChanged(Callback<ICoreWebView2SourceChangedEventHandler>(
@@ -427,9 +463,10 @@ struct App {
                 t->view->add_NavigationCompleted(Callback<ICoreWebView2NavigationCompletedEventHandler>(
                     [this,weak](ICoreWebView2* sender,ICoreWebView2NavigationCompletedEventArgs* a)->HRESULT{
                         auto tab=weak.lock();if(!tab||tab->closed||closed||sender!=tab->view.Get())return S_OK;
-                        BOOL ok=FALSE;a->get_IsSuccess(&ok);
+                        BOOL ok=FALSE;a->get_IsSuccess(&ok);tab->loading=false;
                         if(ok){LPWSTR p=nullptr;if(SUCCEEDED(sender->get_DocumentTitle(&p))&&p){tab->title=*p?p:L"New tab";CoTaskMemFree(p);}record_history(tab);label(tab);}
                         else if(tab==current())message(L"Navigation did not complete.");
+                        if(tab->capture)log(tab,std::wstring(ok?L"Loaded: ":L"Navigation failed: ")+tab->location);
                         return S_OK;
                     }).Get(),&token);
                 t->view->add_HistoryChanged(Callback<ICoreWebView2HistoryChangedEventHandler>(
@@ -454,14 +491,14 @@ struct App {
                         UINT key=0;a->get_VirtualKey(&key);UINT id=0;const bool ctrl=(GetKeyState(VK_CONTROL)&0x8000)!=0,alt=(GetKeyState(VK_MENU)&0x8000)!=0;
                         if(key==VK_F12)id=ID_DEV;else if(ctrl&&key=='L')id=ID_FOCUS;else if(ctrl&&key=='T')id=(GetKeyState(VK_SHIFT)&0x8000)?ID_REOPEN:ID_NEW;
                         else if(ctrl&&key=='W')id=ID_CLOSE;else if(ctrl&&key=='D')id=ID_BOOKMARK;
-                        else if(ctrl&&key=='J')id=ID_DOWNLOADS;else if(ctrl&&key=='0')id=ID_ZOOM_RESET;
+                        else if(ctrl&&key=='J')id=(GetKeyState(VK_SHIFT)&0x8000)?ID_CONSOLE:ID_DOWNLOADS;else if(ctrl&&key=='I'&&(GetKeyState(VK_SHIFT)&0x8000))id=ID_DEV;else if(ctrl&&key=='0')id=ID_ZOOM_RESET;
                         else if(ctrl&&(key==VK_OEM_PLUS||key==VK_ADD))id=ID_ZOOM_IN;
                         else if(ctrl&&(key==VK_OEM_MINUS||key==VK_SUBTRACT))id=ID_ZOOM_OUT;
                         else if(key==VK_F5||(ctrl&&key=='R'))id=ID_RELOAD;
                         else if(alt&&key==VK_LEFT)id=ID_BACK;else if(alt&&key==VK_RIGHT)id=ID_FORWARD;else if(ctrl&&key=='O')id=ID_OPEN;
                         if(id){a->put_Handled(TRUE);PostMessageW(window,WM_COMMAND,id,0);}return S_OK;
                     }).Get(),&token);
-                navigate(t,t->pending);layout();refresh();return S_OK;
+                navigate(t,t->pending);layout();refresh();if(t==current())capture_console(t,console_visible);return S_OK;
             }).Get());
         if(FAILED(creation)){tab->attaching=false;message(L"WebView creation failed.");}
     }
@@ -497,7 +534,15 @@ struct App {
             case ID_GO:go();break;
             case ID_NEW:new_tab();break;
             case ID_CLOSE:close_tab();break;
-            case ID_DEV:if(view)view->OpenDevToolsWindow();break;
+            case ID_DEV:if(view)view->OpenDevToolsWindow();else message(L"Renderer is not ready.");break;
+            case ID_CONSOLE:toggle_console(!console_visible);break;
+            case ID_CONSOLE_HIDE:toggle_console(false);break;
+            case ID_EXECUTE:if(console_visible){auto code=text(console_input);SetWindowTextW(console_input,L"");evaluate(code);}break;
+            case ID_CONSOLE_CLEAR:if(t){t->console.clear();refresh_console();}break;
+            case ID_DOM:evaluate(L"({title:document.title,url:location.href,elementCount:document.querySelectorAll('*').length,links:document.links.length,images:document.images.length})");break;
+            case ID_SOURCE:evaluate(L"document.documentElement.outerHTML.slice(0,3500)");break;
+            case ID_NETWORK:evaluate(L"performance.getEntriesByType('resource').slice(-12).map(x=>({url:x.name,type:x.initiatorType,ms:Math.round(x.duration)}))");break;
+            case ID_LITE:{auto path=dir/L"AntariksaLite.exe";if(reinterpret_cast<INT_PTR>(ShellExecuteW(window,L"open",path.c_str(),nullptr,dir.c_str(),SW_SHOWNORMAL))<=32)message(L"Independent Lite reader not found in package.");break;}
             case ID_INDEX:index_site();break;
             case ID_OPEN:open_file();break;
             case ID_FOCUS:refresh();SetWindowTextW(edit,t?(t->location.empty()?t->pending:t->location).c_str():L"");SetFocus(edit);SendMessageW(edit,EM_SETSEL,0,-1);break;
@@ -514,7 +559,7 @@ struct App {
             case ID_PROFILE_ULTRA:select_profile("ultra");break;case ID_PROFILE_LOW:select_profile("low");break;case ID_PROFILE_BALANCED:select_profile("balanced");break;
             case ID_CRAWL_12:state.crawl_pages=12;changed();break;case ID_CRAWL_50:state.crawl_pages=50;changed();break;case ID_CRAWL_100:state.crawl_pages=100;changed();break;
             case ID_SEARCH_RESTART:restart_search();break;case ID_SEARCH_STATUS:search_status();break;case ID_CRAWL_CANCEL:cancel_crawl();break;
-            case ID_ABOUT:MessageBoxW(window,L"Antarikṣa v0.2.0 preview\nNative C++ browser with WebView2 and local Akṣaya Search.\nExperimental; not a security-audited daily browser.",L"About",MB_OK|MB_ICONINFORMATION);break;
+            case ID_ABOUT:MessageBoxW(window,L"Antarikṣa v0.3.0 preview\nNative C++ browser with WebView2 and local Akṣaya Search.\nExperimental; not a security-audited daily browser.",L"About",MB_OK|MB_ICONINFORMATION);break;
         }
     }
     bool initialize(){
@@ -526,16 +571,28 @@ struct App {
         job.reset(CreateJobObjectW(nullptr,nullptr));JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
         limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         if(!job||!SetInformationJobObject(job.value,JobObjectExtendedLimitInformation,&limits,sizeof(limits)))return false;
-        for(auto [id,name]:std::initializer_list<std::pair<UINT,const wchar_t*>>{{ID_BACK,L"Back"},{ID_FORWARD,L"Forward"},{ID_RELOAD,L"Reload"},{ID_HOME,L"Home"},{ID_GO,L"Go"},{ID_NEW,L"+ Tab"},{ID_CLOSE,L"Close tab"},{ID_DEV,L"DevTools"},{ID_INDEX,L"Index"},{ID_OPEN,L"Open file"}})font(button(id,name));
+        ui_font=CreateFontW(-16,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,0,0,L"Segoe UI");
+        mono_font=CreateFontW(-15,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,0,0,L"Consolas");
+        for(auto [id,name]:std::initializer_list<std::pair<UINT,const wchar_t*>>{{ID_BACK,L"Back"},{ID_FORWARD,L"Forward"},{ID_RELOAD,L"Reload"},{ID_HOME,L"Home"},{ID_GO,L"Go"},{ID_NEW,L"+ Tab"},{ID_CLOSE,L"Close"},{ID_CONSOLE,L"Console"},{ID_INDEX,L"Index"},{ID_OPEN,L"Open"},{ID_BOOKMARK,L"Save"},{ID_EXECUTE,L"Run JS"},{ID_DOM,L"DOM"},{ID_SOURCE,L"Source"},{ID_NETWORK,L"Resources"},{ID_CONSOLE_CLEAR,L"Clear"},{ID_CONSOLE_HIDE,L"Hide"}})font(button(id,name));
         edit=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|ES_AUTOHSCROLL,0,0,0,0,window,reinterpret_cast<HMENU>(ID_ADDRESS),instance,nullptr);font(edit);
         SendMessageW(edit,EM_SETLIMITTEXT,4096,0);
+        SendMessageW(edit,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"Search Akṣaya or enter an address"));
         SetWindowSubclass(edit,[](HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR ref)->LRESULT{
             if(m==WM_KEYDOWN&&w==VK_RETURN){PostMessageW(reinterpret_cast<App*>(ref)->window,WM_COMMAND,ID_GO,0);return 0;}
             if(m==WM_CHAR&&w==VK_RETURN)return 0;
             return DefSubclassProc(h,m,w,l);
         },1,reinterpret_cast<DWORD_PTR>(this));
-        tabs_control=CreateWindowExW(0,WC_TABCONTROLW,L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP,0,0,0,0,window,reinterpret_cast<HMENU>(ID_TABS),instance,nullptr);font(tabs_control);
+        tabs_control=CreateWindowExW(0,WC_TABCONTROLW,L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|TCS_OWNERDRAWFIXED|TCS_FIXEDWIDTH,0,0,0,0,window,reinterpret_cast<HMENU>(ID_TABS),instance,nullptr);font(tabs_control);
         status=CreateWindowExW(0,L"STATIC",L"",WS_CHILD|WS_VISIBLE|SS_LEFTNOWORDWRAP,0,0,0,0,window,reinterpret_cast<HMENU>(ID_STATUS),instance,nullptr);font(status);
+        console_title=panel_control(L"STATIC",L"Developer console",SS_LEFTNOWORDWRAP);
+        console_log=panel_control(L"EDIT",L"",WS_TABSTOP|WS_VSCROLL|ES_MULTILINE|ES_AUTOVSCROLL|ES_READONLY,WS_EX_CLIENTEDGE);
+        console_input=panel_control(L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL,WS_EX_CLIENTEDGE);
+        for(auto h:{console_log,console_input})SendMessageW(h,WM_SETFONT,reinterpret_cast<WPARAM>(mono_font),TRUE);
+        SendMessageW(console_input,EM_SETLIMITTEXT,4096,0);SendMessageW(console_input,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"JavaScript expression in active page"));
+        SetWindowSubclass(console_input,[](HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR ref)->LRESULT{
+            if(m==WM_KEYDOWN&&w==VK_RETURN){PostMessageW(reinterpret_cast<App*>(ref)->window,WM_COMMAND,ID_EXECUTE,0);return 0;}
+            if(m==WM_CHAR&&w==VK_RETURN)return 0;return DefSubclassProc(h,m,w,l);
+        },1,reinterpret_cast<DWORD_PTR>(this));
         build_menus();
         if(state.restore_session&&!state.session.empty()){
             auto saved=state.session;for(auto& entry:saved)new_tab(wide(entry.url),false,wide(entry.title));
@@ -554,7 +611,7 @@ struct App {
         if(FAILED(hr)){message(L"WebView2 Runtime unavailable.");MessageBoxW(window,L"Install the Microsoft Evergreen WebView2 Runtime, then restart Antarikṣa.",L"Rendering runtime missing",MB_ICONERROR);}
         return true;
     }
-    void shutdown(){closed=true;KillTimer(window,ID_TIMER);if(!state_path.empty())save_now();for(auto& t:tabs){t->closed=true;if(t->controller){t->controller->Close();t->controller.Reset();}}tabs.clear();environment.Reset();job.reset();}
+    void shutdown(){closed=true;KillTimer(window,ID_TIMER);if(!state_path.empty())save_now();for(auto& t:tabs){t->closed=true;if(t->controller){t->controller->Close();t->controller.Reset();}}tabs.clear();environment.Reset();job.reset();if(ui_font)DeleteObject(ui_font);if(mono_font)DeleteObject(mono_font);}
 };
 App app;
 LRESULT CALLBACK wnd(HWND h,UINT m,WPARAM w,LPARAM l) {
@@ -562,7 +619,8 @@ LRESULT CALLBACK wnd(HWND h,UINT m,WPARAM w,LPARAM l) {
         case WM_CREATE:app.window=h;try {if(!app.initialize())throw std::runtime_error("init");}
             catch(...){MessageBoxW(h,L"Antarikṣa could not initialize its local data or process sandbox.",L"Startup error",MB_ICONERROR);return -1;}return 0;
         case WM_SIZE:app.layout();return 0;
-        case WM_GETMINMAXINFO:reinterpret_cast<MINMAXINFO*>(l)->ptMinTrackSize={1000,480};return 0;
+        case WM_DRAWITEM:if(antariksa::chrome::draw(*reinterpret_cast<DRAWITEMSTRUCT*>(l),w==ID_GO||w==ID_EXECUTE))return TRUE;break;
+        case WM_GETMINMAXINFO:reinterpret_cast<MINMAXINFO*>(l)->ptMinTrackSize={820,480};return 0;
         case WM_COMMAND:app.command(LOWORD(w));return 0;
         case WM_INITMENUPOPUP:app.populate_menu(reinterpret_cast<HMENU>(w));return 0;
         case WM_NOTIFY:if(reinterpret_cast<NMHDR*>(l)->idFrom==ID_TABS&&reinterpret_cast<NMHDR*>(l)->code==TCN_SELCHANGE)
@@ -584,7 +642,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR cmd,int show){
     if(!h){CoUninitialize();return 1;}
     ACCEL keys[]={{FVIRTKEY|FCONTROL,'L',ID_FOCUS},{FVIRTKEY|FCONTROL,'T',ID_NEW},{FVIRTKEY|FCONTROL,'W',ID_CLOSE},
         {FVIRTKEY|FCONTROL,'R',ID_RELOAD},{FVIRTKEY|FCONTROL,'O',ID_OPEN},{FVIRTKEY|FCONTROL,'D',ID_BOOKMARK},
-        {FVIRTKEY|FCONTROL,'J',ID_DOWNLOADS},{FVIRTKEY|FCONTROL|FSHIFT,'T',ID_REOPEN},{FVIRTKEY|FCONTROL,'0',ID_ZOOM_RESET},
+        {FVIRTKEY|FCONTROL,'J',ID_DOWNLOADS},{FVIRTKEY|FCONTROL|FSHIFT,'J',ID_CONSOLE},{FVIRTKEY|FCONTROL|FSHIFT,'I',ID_DEV},{FVIRTKEY|FCONTROL|FSHIFT,'T',ID_REOPEN},{FVIRTKEY|FCONTROL,'0',ID_ZOOM_RESET},
         {FVIRTKEY|FCONTROL,VK_OEM_PLUS,ID_ZOOM_IN},{FVIRTKEY|FCONTROL,VK_OEM_MINUS,ID_ZOOM_OUT},{FVIRTKEY,VK_F12,ID_DEV},{FVIRTKEY,VK_F5,ID_RELOAD},
         {FVIRTKEY|FALT,VK_LEFT,ID_BACK},{FVIRTKEY|FALT,VK_RIGHT,ID_FORWARD},{FVIRTKEY,VK_ESCAPE,ID_STOP}};
     HACCEL accel=CreateAcceleratorTableW(keys,static_cast<int>(sizeof(keys)/sizeof(keys[0])));

@@ -16,7 +16,21 @@ jobs:
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure
+  independent-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build with no WebView2 SDK
+        shell: pwsh
+        run: |
+          cmake -S . -B lite-build -A x64 -DANTARIKSA_COMPAT=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build lite-build --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir lite-build -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   windows-preview:
+    needs: [portable-tests, independent-windows]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -54,7 +68,7 @@ jobs:
           } elseif ($render.ExitCode -ne 0) {
             throw "WebView2 rendering smoke test failed with exit code $($render.ExitCode)"
           } else {
-            Write-Host "WebView2 HTML/CSS/JavaScript/SVG smoke test passed"
+            Write-Host "WebView2 HTML/CSS/JavaScript/SVG and CDP evaluation smoke test passed"
           }
       - uses: Swatinem/rust-cache@v2
         with:
@@ -90,7 +104,9 @@ jobs:
             if ($health.indexed_pages -lt 8) { throw "Starter index missing" }
             $result = Invoke-RestMethod "$root/api/v1/search?q=HTML&limit=5"
             if (!$result.results -or $result.results.Count -eq 0) { throw "No HTML matches" }
-            Write-Host "Akshaya health and search verified at $root"
+            $lite = Start-Process build/Release/AntariksaLite.exe -ArgumentList "--test-url $root/search?q=HTML" -Wait -PassThru
+            if ($lite.ExitCode -ne 0) { throw "Independent reader HTTP/HTML smoke test failed" }
+            Write-Host "Akshaya health and search verified at $root; independent WinHTTP + HTML parser passed"
           } finally {
             if (!$p.HasExited) { Stop-Process -Id $p.Id -Force }
             $p.WaitForExit()
@@ -98,16 +114,22 @@ jobs:
       - name: Package portable preview
         shell: pwsh
         run: |
-          Copy-Item build/Release/Antariksa.exe,build/Release/WebView2Loader.dll,engine/target/release/akshaya-search.exe,README.md,LICENSE,assets/web-test.html package
+          Copy-Item build/Release/Antariksa.exe,build/Release/AntariksaLite.exe,build/Release/WebView2Loader.dll,engine/target/release/akshaya-search.exe,README.md,LICENSE,assets/web-test.html package
           Copy-Item engine/LICENSE package/AKSHAYA-LICENSE.txt
           Get-ChildItem "$env:WEBVIEW2_SDK" -File | Where-Object { $_.Name -match 'license|notice' } | Copy-Item -Destination package
-          Compress-Archive -Path package/* -DestinationPath Antariksa-0.2.0-windows-x64.zip -Force
-          (Get-FileHash Antariksa-0.2.0-windows-x64.zip -Algorithm SHA256).Hash + '  Antariksa-0.2.0-windows-x64.zip' | Set-Content -Encoding ascii SHA256SUMS.txt
+          Compress-Archive -Path package/* -DestinationPath Antariksa-0.3.0-windows-x64.zip -Force
+          New-Item -ItemType Directory -Force lite-package | Out-Null
+          Copy-Item package/AntariksaLite.exe,package/akshaya-search.exe,package/starter.sqlite,package/README.md,package/LICENSE,package/AKSHAYA-LICENSE.txt,package/web-test.html lite-package
+          Compress-Archive -Path lite-package/* -DestinationPath Antariksa-Lite-0.3.0-windows-x64.zip -Force
+          @('Antariksa-0.3.0-windows-x64.zip','Antariksa-Lite-0.3.0-windows-x64.zip') | ForEach-Object {
+            (Get-FileHash $_ -Algorithm SHA256).Hash + "  $_"
+          } | Set-Content -Encoding ascii SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: Antariksa-0.2.0-windows-x64
+          name: Antariksa-0.3.0-windows-x64
           path: |
-            Antariksa-0.2.0-windows-x64.zip
+            Antariksa-0.3.0-windows-x64.zip
+            Antariksa-Lite-0.3.0-windows-x64.zip
             SHA256SUMS.txt
           if-no-files-found: error
       - name: Publish downloadable preview
@@ -116,10 +138,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view v0.2.0-preview --repo "${{ github.repository }}" 2>$null
+          gh release view v0.3.0-preview --repo "${{ github.repository }}" 2>$null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload v0.2.0-preview Antariksa-0.2.0-windows-x64.zip SHA256SUMS.txt --clobber --repo "${{ github.repository }}"
+            gh release upload v0.3.0-preview Antariksa-0.3.0-windows-x64.zip Antariksa-Lite-0.3.0-windows-x64.zip SHA256SUMS.txt --clobber --repo "${{ github.repository }}"
           } else {
-            gh release create v0.2.0-preview Antariksa-0.2.0-windows-x64.zip SHA256SUMS.txt --target "${{ github.sha }}" --prerelease --title "Antariksa 0.2.0 Windows x64 preview" --notes "Portable Windows x64 prototype with bookmarks, opt-in history and session restore, tab unloading, downloads, zoom, privacy controls, configurable Akshaya settings, starter index and HTML/CSS/JS test page. Microsoft Evergreen WebView2 Runtime required. Extract the entire archive before running Antariksa.exe." --repo "${{ github.repository }}"
+            gh release create v0.3.0-preview Antariksa-0.3.0-windows-x64.zip Antariksa-Lite-0.3.0-windows-x64.zip SHA256SUMS.txt --target "${{ github.sha }}" --prerelease --title "Antariksa 0.3.0 Windows x64 preview" --notes "Native Windows x64 preview with redesigned controls, docked per-tab JavaScript console, DOM and resource inspectors, and full WebView2 developer tools. Includes separate AntariksaLite.exe native reader and Lite-only archive requiring no WebView2. Lite supports bounded HTML/text documents and links, not CSS or JavaScript. Both use local Akshaya. Extract the entire archive." --repo "${{ github.repository }}"
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
