@@ -1,0 +1,111 @@
+name: Build and package Antariksa
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: antariksa-preview
+  cancel-in-progress: false
+jobs:
+  portable-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure
+  windows-preview:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: muterornament/Ak-aya
+          ref: b67dde7f1049887d5580c9a0f772743456063556
+          path: engine
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install pinned WebView2 SDK
+        shell: pwsh
+        run: |
+          nuget install Microsoft.Web.WebView2 -Version 1.0.2903.40 -OutputDirectory sdk -NonInteractive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sdk = (Resolve-Path sdk/Microsoft.Web.WebView2.1.0.2903.40).Path
+          "WEBVIEW2_SDK=$sdk" >> $env:GITHUB_ENV
+      - name: Build browser and test
+        shell: pwsh
+        run: |
+          cmake -S . -B build -A x64 "-DWEBVIEW2_SDK=$env:WEBVIEW2_SDK"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $p = Start-Process -FilePath build/Release/Antariksa.exe -ArgumentList '--self-test' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+      - name: Build Akshaya and generate demo database
+        shell: pwsh
+        run: |
+          Copy-Item tools/starter.rs engine/examples/antariksa_starter.rs
+          cargo build --manifest-path engine/Cargo.toml --release --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force package | Out-Null
+          $db = Join-Path (Resolve-Path package) "starter.sqlite"
+          cargo run --manifest-path engine/Cargo.toml --locked --release --example antariksa_starter -- "$db"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test search server on loopback
+        shell: pwsh
+        run: |
+          $db = Join-Path $env:RUNNER_TEMP "antariksa-test.sqlite"
+          Copy-Item package/starter.sqlite $db -Force
+          $out = Join-Path $env:RUNNER_TEMP "akshaya-stdout.txt"
+          $err = Join-Path $env:RUNNER_TEMP "akshaya-stderr.txt"
+          $p = Start-Process engine/target/release/akshaya-search.exe -ArgumentList @('--db',"`"$db`"",'--memory','ultra','serve','127.0.0.1:0') -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
+          try {
+            $root = $null
+            for ($i=0; $i -lt 100; $i++) {
+              if ($p.HasExited) { throw "Search server exited: $(Get-Content $err)" }
+              $content = Get-Content $out -Raw -ErrorAction SilentlyContinue
+              if ($content -match 'http://127\.0\.0\.1:\d+') { $root = $Matches[0]; break }
+              Start-Sleep -Milliseconds 100
+            }
+            if (!$root) { throw "Search server did not report loopback address" }
+            $health = Invoke-RestMethod "$root/health"
+            if ($health.indexed_pages -lt 8) { throw "Starter index missing" }
+            $result = Invoke-RestMethod "$root/api/v1/search?q=HTML&limit=5"
+            if (!$result.results -or $result.results.Count -eq 0) { throw "No HTML matches" }
+            Write-Host "Akshaya health and search verified at $root"
+          } finally {
+            if (!$p.HasExited) { Stop-Process -Id $p.Id -Force }
+            $p.WaitForExit()
+          }
+      - name: Package portable preview
+        shell: pwsh
+        run: |
+          Copy-Item build/Release/Antariksa.exe,build/Release/WebView2Loader.dll,engine/target/release/akshaya-search.exe,README.md,LICENSE,assets/web-test.html package
+          Copy-Item engine/LICENSE package/AKSHAYA-LICENSE.txt
+          Get-ChildItem "$env:WEBVIEW2_SDK" -File | Where-Object { $_.Name -match 'license|notice' } | Copy-Item -Destination package
+          Compress-Archive -Path package/* -DestinationPath Antariksa-0.1.0-windows-x64.zip -Force
+          (Get-FileHash Antariksa-0.1.0-windows-x64.zip -Algorithm SHA256).Hash + '  Antariksa-0.1.0-windows-x64.zip' | Set-Content -Encoding ascii SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Antariksa-0.1.0-windows-x64
+          path: |
+            Antariksa-0.1.0-windows-x64.zip
+            SHA256SUMS.txt
+          if-no-files-found: error
+      - name: Publish downloadable preview
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view v0.1.0-preview --repo "${{ github.repository }}" 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload v0.1.0-preview Antariksa-0.1.0-windows-x64.zip SHA256SUMS.txt --clobber --repo "${{ github.repository }}"
+          } else {
+            gh release create v0.1.0-preview Antariksa-0.1.0-windows-x64.zip SHA256SUMS.txt --target "${{ github.sha }}" --prerelease --title "Antariksa 0.1.0 Windows x64 preview" --notes "Portable Windows x64 prototype. Includes Akshaya Search, a starter index and HTML/CSS/JS smoke-test page. Microsoft Evergreen WebView2 Runtime required. Extract the entire archive before running Antariksa.exe." --repo "${{ github.repository }}"
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

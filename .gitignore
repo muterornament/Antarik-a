@@ -1,0 +1,8 @@
+/build/
+/sdk/
+/engine/
+/package/
+*.zip
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal

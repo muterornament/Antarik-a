@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Antarikṣa rendering test</title><style>
+body{font:16px system-ui;background:#f3f0ea;color:#222;margin:0;padding:3rem}
+main{max-width:720px;margin:auto;border:1px solid #aaa;padding:2rem;border-radius:12px;background:white}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px}
+.grid div{background:#e9f0ec;padding:18px;border-radius:6px}
+button{padding:10px 15px;border:1px solid #222;background:#244b3a;color:white;border-radius:6px}
+</style></head>
+<body><main><h1>Antarikṣa rendering test</h1><p>This local page exercises HTML, CSS Grid, JavaScript events, DOM changes and SVG.</p><div class="grid"><div>HTML structure</div><div>CSS Grid</div><div id="result">JavaScript pending</div></div>
+<p><button id="test">Run JavaScript test</button></p><svg viewBox="0 0 200 80" width="200" role="img" aria-label="SVG test"><rect width="200" height="80" rx="8" fill="#244b3a"/><circle cx="40" cy="40" r="20" fill="#f3f0ea"/><text x="80" y="46" fill="white">SVG</text></svg>
+<p>Open Developer Tools with F12 to inspect this document and run console commands.</p></main>
+<script>document.querySelector('#test').addEventListener('click',()=>{document.querySelector('#result').textContent='JavaScript passed';console.log('Antariksa JS and DOM test passed');});</script>
+</body></html>
