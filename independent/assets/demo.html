@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Antarikṣa · engine lab</title>
+<style>
+body { background-color: #f4f6f5; color: #202f2b; padding: 20px; }
+h1 { color: #105d4e; font-size: 36px; }
+.card { display: block; background-color: #ffffff; border: 1px solid #b9d3c8; padding: 16px; margin: 8px; }
+.card h2 { color: #105d4e; }
+#notice { background-color: #d9eee5; padding: 12px; }
+.hidden { display: none; }
+a { color: #126e91; text-decoration: underline; }
+</style></head>
+<body>
+<h1>The independent web</h1>
+<p>This is a real HTML document rendered by Antarikṣa's new Rust engine. No Edge, Chromium or WebView component is involved.</p>
+<div class="card"><h2>HTML structure</h2><p>Headings, paragraphs, nested blocks, <strong>emphasis</strong> and <a href="https://example.org/">clickable HTTP links</a>.</p></div>
+<div class="card"><h2>CSS styling</h2><p>Selector matching, backgrounds, borders, text colors, margins, padding and font sizes. Resize the window to see line wrapping.</p></div>
+<p id="notice">Open Developer Tools to inspect the DOM, source, network and run explicit JavaScript expressions in an isolated worker process.</p>
+<p class="hidden">This text must not appear in the display list.</p>
+<script>throw new Error("Automatic scripts must not execute")</script>
+</body></html>

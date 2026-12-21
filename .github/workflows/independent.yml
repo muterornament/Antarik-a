@@ -1,0 +1,112 @@
+name: Antariksa independent Rust
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: antariksa-independent
+  cancel-in-progress: false
+jobs:
+  core-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: independent -> target
+      - run: cargo test --manifest-path independent/Cargo.toml --locked --no-default-features
+  windows-rust:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: muterornament/Ak-aya
+          ref: 93b5e2472323526cb3c9f4f63f4570f5577faade
+          path: engine
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            independent -> target
+            engine -> target
+      - name: Rust engine and native desktop tests (no WebView2)
+        shell: pwsh
+        run: |
+          cargo test --manifest-path independent/Cargo.toml --release --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --manifest-path independent/Cargo.toml --release --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $p = Start-Process independent/target/release/antariksa.exe -ArgumentList '--self-test' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Independent display list and JavaScript subprocess test failed" }
+      - name: Build bundled Akshaya
+        shell: pwsh
+        run: |
+          Copy-Item tools/starter.rs engine/examples/antariksa_starter.rs
+          cargo build --manifest-path engine/Cargo.toml --release --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force package | Out-Null
+          $db = Join-Path (Resolve-Path package) "starter.sqlite"
+          cargo run --manifest-path engine/Cargo.toml --locked --release --example antariksa_starter -- "$db"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Real loopback independent HTTP and HTML smoke
+        shell: pwsh
+        run: |
+          $db = Join-Path $env:RUNNER_TEMP "antariksa-rust-test.sqlite"
+          Copy-Item package/starter.sqlite $db -Force
+          $out = Join-Path $env:RUNNER_TEMP "antariksa-rust-search.txt"
+          $p = Start-Process engine/target/release/akshaya-search.exe -ArgumentList @('--db',"`"$db`"",'--memory','ultra','serve','127.0.0.1:0') -RedirectStandardOutput $out -PassThru
+          try {
+            $root = $null
+            for ($i=0; $i -lt 100; $i++) {
+              if ($p.HasExited) { throw "Akshaya exited" }
+              $content = Get-Content $out -Raw -ErrorAction SilentlyContinue
+              if ($content -match 'http://127\.0\.0\.1:\d+') { $root = $Matches[0]; break }
+              Start-Sleep -Milliseconds 100
+            }
+            if (!$root) { throw "Akshaya endpoint not detected" }
+            $health = Invoke-RestMethod "$root/health"
+            if ($health.version -ne '0.6.0' -or $health.indexed_pages -lt 8) { throw "Wrong engine or starter database" }
+            $test = Start-Process independent/target/release/antariksa.exe -ArgumentList "--test-url $root/search?q=HTML" -Wait -PassThru
+            if ($test.ExitCode -ne 0) { throw "Independent Rust HTTP/HTML smoke failed" }
+            Write-Host "Rust renderer fetched Akshaya over loopback, without WebView2"
+          } finally {
+            if (!$p.HasExited) { Stop-Process -Id $p.Id -Force }
+            $p.WaitForExit()
+          }
+      - name: Package independent browser
+        shell: pwsh
+        run: |
+          Copy-Item independent/target/release/antariksa.exe package/Antariksa.exe
+          Copy-Item engine/target/release/akshaya-search.exe,README.md,LICENSE,independent/assets/demo.html,engine/examples/documents.jsonl,engine/examples/listings.jsonl package
+          Copy-Item engine/LICENSE package/AKSHAYA-LICENSE.txt
+          python tools/licenses.py independent/Cargo.toml package/THIRD_PARTY/Antariksa
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/licenses.py engine/Cargo.toml package/THIRD_PARTY/Akshaya
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive -Path package/* -DestinationPath Antariksa-0.5.0-windows-x64.zip -Force
+          (Get-FileHash Antariksa-0.5.0-windows-x64.zip -Algorithm SHA256).Hash + "  Antariksa-0.5.0-windows-x64.zip" | Set-Content -Encoding ascii SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Antariksa-independent-0.5.0-windows-x64
+          path: |
+            Antariksa-0.5.0-windows-x64.zip
+            SHA256SUMS.txt
+          if-no-files-found: error
+      - name: Publish independent preview
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view v0.5.0-preview --repo "${{ github.repository }}" 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload v0.5.0-preview Antariksa-0.5.0-windows-x64.zip SHA256SUMS.txt --clobber --repo "${{ github.repository }}"
+          } else {
+            gh release create v0.5.0-preview Antariksa-0.5.0-windows-x64.zip SHA256SUMS.txt --target "${{ github.sha }}" --prerelease --title "Antariksa 0.5.0 Independent Rust preview" --notes "First Rust-native desktop preview, no Edge, WebView2, Chromium, or WebKit. HTML5 tree projection, bounded CSS cascade/flow layout, direct TLS, tabbed chrome, basic GET forms, developer tools and explicit Boa console in a time-limited child process. Akshaya 0.6 bundled. Not a standards-complete or security-audited browser; automatic website JavaScript, images and many CSS features are not supported." --repo "${{ github.repository }}"
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
