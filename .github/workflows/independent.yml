@@ -6,8 +6,8 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: antariksa-independent
-  cancel-in-progress: false
+  group: antariksa-independent-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   core-linux:
     runs-on: ubuntu-latest
@@ -98,7 +98,7 @@ jobs:
             SHA256SUMS.txt
           if-no-files-found: error
       - name: Publish independent preview
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/slint-native'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

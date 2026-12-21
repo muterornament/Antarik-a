@@ -16,11 +16,10 @@ component ChromeButton inherits Rectangle {
     in property <color> accent;
     in property <color> surface;
     callback clicked();
-    min-width: 35px;
     width: max(35px, label-text.preferred-width + 22px);
     height: 34px;
     border-radius: 7px;
-    background: selected ? accent : hit.has-hover && enabled || keys.has-focus ? surface : transparent;
+    background: selected ? accent : (hit.has-hover && enabled) || keys.has-focus ? surface : transparent;
     accessible-role: button;
     accessible-label: label;
     label-text := Text { text: root.label; color: root.selected ? #ffffff : root.enabled ? root.ink : #87918e; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
@@ -258,7 +257,7 @@ export component AppWindow inherits Window {
                 }
             }
             if root.tool-mode >= 0: Rectangle {
-                background: root.panel; width: min(350px, root.width * 0.43);
+                background: root.panel; width: 334px;
                 VerticalLayout {
                     padding: 10px; spacing: 7px;
                     HorizontalLayout {

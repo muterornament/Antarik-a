@@ -299,7 +299,7 @@ impl Browser {
         if url == HOME {
             self.tabs[self.active].title = "New tab".into();
             self.loading = false;
-            ui.focus_address();
+            ui.invoke_focus_address();
             self.sync_forms(ui);
             self.sync_tabs(ui);
             return;
@@ -780,7 +780,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         },
     );
     browser.borrow_mut().refresh(&ui);
-    ui.focus_address();
+    ui.invoke_focus_address();
     ui.run()
 }
 
