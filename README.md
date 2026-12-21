@@ -1,12 +1,12 @@
 # Antarikṣa
 
-**Independent Rust browser · Akṣaya Search · Experimental preview v0.5.0**
+**Independent Rust browser · Akṣaya Search · Experimental preview v0.6.0**
 
 Antarikṣa is being developed into an independent browser, rather than a shell around an existing web browser. The primary Windows package now builds the original Rust desktop application in `independent/`. It does not link to or embed Edge, WebView2, Chromium, Gecko, or WebKit. The legacy C++ compatibility browser remains available separately in the [v0.4 release](https://github.com/muterornament/Antarik-a/releases/tag/v0.4.0-preview).
 
 ## Download
 
-[Independent Windows x64 preview](https://github.com/muterornament/Antarik-a/releases/tag/v0.5.0-preview) · [Build status](https://github.com/muterornament/Antarik-a/actions/workflows/independent.yml)
+[Independent Windows x64 preview](https://github.com/muterornament/Antarik-a/releases/tag/v0.6.0-preview) · [Build status](https://github.com/muterornament/Antarik-a/actions/workflows/independent.yml)
 
 Extract the whole ZIP, then run **Antariksa.exe**. Akṣaya runs from the included search executable on a randomly assigned loopback port, with an ultra-profile starter index. Direct HTTP(S) navigation still works if the local engine is unavailable. Open **Engine lab** on the new tab page to test the independent document engine. F12 opens developer tools.
 
@@ -14,7 +14,7 @@ Extract the whole ZIP, then run **Antariksa.exe**. Akṣaya runs from the includ
 
 | Layer | Implementation |
 |---|---|
-| Desktop UI | Native Rust egui/eframe widgets and OpenGL painting; eight tabs, URL/search bar, back/forward, reload, home, dark/light controls, word highlighting, status bar |
+| Desktop UI | Slint 1.15.1 native software-rendered widgets; eight individually closable tabs, address/search bar, back/forward, reload, home, light/dark mode, word highlighting, status bar and About panel |
 | HTML | HTML5 parser (scraper/html5ever) projected into a bounded Rust document tree; headings, paragraphs, links, lists, entities, alt-text placeholders |
 | CSS | Limited original cascade using type/class/id, descendant and child selectors, specificity, inline styles, inline and same-origin external stylesheets |
 | Layout and paint | First-party block/inline flow layout, measured text wrapping, margins, padding, widths, colors, borders, display lists, link hit testing |
@@ -24,12 +24,12 @@ Extract the whole ZIP, then run **Antariksa.exe**. Akṣaya runs from the includ
 | JavaScript | Boa ECMAScript interpreter, in a fresh child process per evaluation with loop, stack and recursion limits and a three-second wall-clock timeout; no host bindings |
 | Search | Akṣaya 0.6.0 local process and starter SQLite index, native search/address routing, index dashboard, Places and Shopping |
 
-The GUI toolkit is **not a browser engine**; Antarikṣa's own Rust display list renders the document. Only the current tab retains a fetched document/layout. Inactive tabs keep bounded navigation metadata and reload on selection. One document worker and one optional console worker run at a time. Limits are design budgets, not measured whole-browser RAM or a hard OS process sandbox.
+The GUI toolkit is **not a browser engine**; Antarikṣa's own Rust display list renders the document. Only the current tab retains a fetched document/layout. Inactive tabs keep bounded navigation metadata and reload on selection. One document worker and one optional console worker run at a time. Slint receives only display-list commands within the visible viewport plus 256 logical pixels of overscan, capped at 4,096 items. Text measurements are cached for a single reflow (up to 2,048 entries). Limits are design budgets, not measured whole-browser RAM or a hard OS process sandbox.
 
 ## Architecture
 
 ```text
-Rust desktop chrome (egui)
+Rust desktop chrome (Slint software renderer)
   | navigation, history, explicit GET forms
   +-- HTTP/TLS document worker (reqwest + rustls)
   |     -> HTML5 parser -> projected tree -> CSS cascade
@@ -42,7 +42,7 @@ Ladybird is an architectural reference: its independently implemented rendering 
 
 ## Build and test
 
-Install stable Rust and standard native graphics support (OpenGL). On Windows, install the Visual Studio C++ build tools required by the Rust MSVC linker.
+Install stable Rust. The desktop uses Slint’s winit software-rendering backend, not Qt, OpenGL, WebView2 or a browser engine. On Linux, install standard window-system/font dependencies for X11 or Wayland. On Windows, install the Visual Studio C++ build tools required by the Rust MSVC linker.
 
 ```sh
 cargo test --manifest-path independent/Cargo.toml --locked
@@ -50,13 +50,15 @@ cargo run --manifest-path independent/Cargo.toml --release --locked
 cargo test --manifest-path independent/Cargo.toml --locked --no-default-features
 ```
 
-The last command tests the document engine without desktop or JavaScript dependencies. The Windows release workflow builds the Rust browser and Akṣaya, validates HTML/CSS layout, the console subprocess and live loopback retrieval, then packages the native executables. No WebView2 SDK or runtime is required. The included demo is compiled into the browser. Optional legacy C++ targets are documented in [README-legacy.md](README-legacy.md).
+The last command tests the document engine without desktop or JavaScript dependencies. The Windows release workflow builds the Rust browser and Akṣaya, validates HTML/CSS layout, the console subprocess, headless Slint software rendering and live loopback retrieval, then packages the native executables. No WebView2 SDK or runtime is required. The included demo is compiled into the browser. Optional legacy C++ targets are documented in [README-legacy.md](README-legacy.md).
 
 ## Limitations and next milestones
 
 - This is an **experimental independent engine**, not a security-audited replacement for a daily browser. CSS support is a subset: no flex/grid, positioning, complex values, media queries, full cascade or fonts from remote sites. Images are placeholders; no video/audio, canvas, WebGL or browser extensions.
 - JavaScript executes only explicitly entered console expressions. Website scripts, DOM bindings, event loops, JS networking and storage remain unimplemented. The console worker is time-limited, not a hardened OS sandbox; a malicious expression can still use memory.
-- No cookies, login/POST forms, TLS certificate exceptions, downloads, automatic cross-origin redirects or persistence of history. Text is normalized as UTF-8, not full encoding sniffing. The document painter does not yet provide full accessibility or complex-script shaping. Hardware OpenGL support is required by the desktop toolkit.
+- No cookies, login/POST forms, TLS certificate exceptions, downloads, automatic cross-origin redirects or persistence of history. Text is normalized as UTF-8, not full encoding sniffing. The document painter does not yet provide full accessibility or complex-script shaping. The desktop renderer does not require hardware OpenGL.
 - Next: origin-separated render processes and platform sandboxing; stronger DOM and CSS style resolution, image decoding and reflow, JS/DOM binding behind a site-isolation boundary; Web Platform Tests and Test262 compatibility; RSS benchmarks on realistic pages.
 
 Antarikṣa and Akṣaya are open-source projects; first-party code is MIT. Third-party libraries keep their licenses. Build packages include a dependency license inventory and available upstream license/notice files.
+
+The Slint UI source is in `independent/ui/browser.slint`; Rust connects the native controls to the first-party browser engine. Slint uses its [royalty-free desktop license](https://slint.dev/terms-and-conditions); the About screen includes its official AboutSlint attribution widget.

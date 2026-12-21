@@ -1,11 +1,13 @@
-//! Native Rust desktop chrome. egui paints widgets and our document display list.
+//! Native Slint chrome; Antariksa owns navigation, HTML/CSS layout and display lists.
 use antariksa::{
     document::{Element, Node},
     layout::{self, Command as Draw},
     navigation,
     network::{self, Page},
 };
-use eframe::egui::{self, Color32, FontId, Frame, Key, Margin, RichText, Vec2};
+use slint::{Color, ModelRc, SharedString, VecModel};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
+slint::include_modules!();
 use std::{
     io::{BufRead, BufReader},
     path::PathBuf,
@@ -117,14 +119,6 @@ fn search_start() -> Result<(Search, Receiver<Option<String>>), String> {
     });
     Ok((Search { child }, rx))
 }
-#[derive(PartialEq, Eq, Clone, Copy)]
-enum Tools {
-    Closed,
-    Dom,
-    Source,
-    Network,
-    Console,
-}
 pub struct Browser {
     tabs: Vec<Tab>,
     active: usize,
@@ -140,23 +134,22 @@ pub struct Browser {
     startup: Option<Receiver<Option<String>>>,
     root: Option<String>,
     search_status: String,
-    dark: bool,
-    tools: Tools,
-    find: bool,
-    needle: String,
-    console_input: String,
     console_log: Vec<String>,
     js: Option<Receiver<Result<String, String>>>,
-    focus_address: bool,
     reset_scroll: bool,
+    form_index: usize,
+    band: Option<(f32, f32, String)>,
+    inspector_dirty: bool,
+    inspector_mode: i32,
+    band_clipped: bool,
 }
 impl Browser {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let mut style = (*cc.egui_ctx.style()).clone();
-        style.spacing.item_spacing = egui::vec2(8., 8.);
-        cc.egui_ctx.set_style(style);
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
-        let (search, startup, search_status) = match search_start() {
+    fn new(start_search: bool) -> Self {
+        let (search, startup, search_status) = match if start_search {
+            search_start()
+        } else {
+            Err("Local test".into())
+        } {
             Ok((s, r)) => (Some(s), Some(r), "Starting Akṣaya…".into()),
             Err(e) => (None, None, e),
         };
@@ -175,18 +168,17 @@ impl Browser {
             startup,
             root: None,
             search_status,
-            dark: true,
-            tools: Tools::Closed,
-            find: false,
-            needle: String::new(),
-            console_input: String::new(),
             console_log: vec![],
             js: None,
-            focus_address: true,
             reset_scroll: false,
+            form_index: 0,
+            band: None,
+            inspector_dirty: true,
+            inspector_mode: -1,
+            band_clipped: false,
         }
     }
-    fn poll(&mut self, ctx: &egui::Context) {
+    fn poll(&mut self, ui: &AppWindow) {
         if let Some(rx) = &self.startup {
             match rx.try_recv() {
                 Ok(root) => {
@@ -226,11 +218,17 @@ impl Browser {
                             self.address = page.url.clone();
                             self.page = Some(page);
                             self.layout = None;
+                            self.inspector_dirty = true;
                             self.reset_scroll = true;
+                            self.form_index = 0;
+                            ui.set_address(self.address.clone().into());
+                            self.sync_forms(ui);
+                            self.sync_tabs(ui);
                         }
                         Err(e) => {
                             self.error = Some(e);
                             self.tabs[self.active].title = "Load failed".into();
+                            self.sync_tabs(ui);
                         }
                     }
                 }
@@ -246,17 +244,19 @@ impl Browser {
         }
         if self.pending.is_none() {
             if let Some((gen, url)) = self.queued.take() {
-                self.launch(gen, url, ctx.clone());
+                self.launch(gen, url);
             }
         }
         if let Some(rx) = &self.js {
             match rx.try_recv() {
                 Ok(result) => {
+                    self.inspector_dirty = true;
                     self.console_log
                         .push(result.unwrap_or_else(|e| format!("Error: {e}")));
                     self.js = None;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
+                    self.inspector_dirty = true;
                     self.console_log.push("Console worker terminated.".into());
                     self.js = None;
                 }
@@ -266,26 +266,27 @@ impl Browser {
         if self.console_log.len() > 32 {
             self.console_log.drain(..self.console_log.len() - 32);
         }
-        if self.pending.is_some() || self.startup.is_some() || self.js.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(100));
-        }
     }
-    fn launch(&mut self, gen: u64, url: String, ctx: egui::Context) {
+    fn launch(&mut self, gen: u64, url: String) {
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
         std::thread::spawn(move || {
             let result = network::fetch(&url);
             let _ = tx.send((gen, result));
-            ctx.request_repaint();
         });
     }
-    fn navigate(&mut self, url: String, record: bool, ctx: &egui::Context) {
+    fn navigate(&mut self, url: String, record: bool, ui: &AppWindow) {
         self.generation = self.generation.wrapping_add(1);
+        self.inspector_dirty = true;
         self.queued = None;
         self.page = None;
         self.layout = None;
         self.error = None;
         self.reset_scroll = true;
+        self.band = None;
+        self.form_index = 0;
+        ui.set_paint_items(ModelRc::default());
+        ui.set_content_height(1.);
         if record {
             self.tabs[self.active].record(url.clone());
         }
@@ -294,16 +295,21 @@ impl Browser {
         } else {
             url.clone()
         };
+        ui.set_address(self.address.clone().into());
         if url == HOME {
             self.tabs[self.active].title = "New tab".into();
             self.loading = false;
-            self.focus_address = true;
+            ui.focus_address();
+            self.sync_forms(ui);
+            self.sync_tabs(ui);
             return;
         }
         if url == DEMO {
             self.page = Some(network::demo());
             self.tabs[self.active].title = "Engine lab".into();
             self.loading = false;
+            self.sync_forms(ui);
+            self.sync_tabs(ui);
             return;
         }
         self.loading = true;
@@ -311,41 +317,55 @@ impl Browser {
         if self.pending.is_some() {
             self.queued = Some((self.generation, url));
         } else {
-            self.launch(self.generation, url, ctx.clone());
+            self.launch(self.generation, url);
         }
+        self.sync_forms(ui);
+        self.sync_tabs(ui);
     }
-    fn submit(&mut self, ctx: &egui::Context) {
-        match navigation::address(&self.address, self.root.as_deref()) {
-            Ok(url) => self.navigate(url, true, ctx),
+    fn submit(&mut self, text: &str, ui: &AppWindow) {
+        match navigation::address(text, self.root.as_deref()) {
+            Ok(url) => self.navigate(url, true, ui),
             Err(e) => self.error = Some(e),
         }
     }
-    fn tab(&mut self, i: usize, ctx: &egui::Context) {
+    fn tab(&mut self, i: usize, ui: &AppWindow) {
         if i < self.tabs.len() && i != self.active {
             self.active = i;
-            self.reload(ctx);
+            self.reload(ui);
         }
     }
-    fn new_tab(&mut self, ctx: &egui::Context) {
+    fn new_tab(&mut self, ui: &AppWindow) {
         if self.tabs.len() < MAX_TABS {
             self.tabs.push(Tab::new());
             self.active = self.tabs.len() - 1;
-            self.navigate(HOME.into(), false, ctx);
+            self.navigate(HOME.into(), false, ui);
         }
     }
-    fn close_tab(&mut self, ctx: &egui::Context) {
-        self.tabs.remove(self.active);
+    fn close_tab(&mut self, i: usize, ui: &AppWindow) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        self.tabs.remove(i);
+        if i < self.active {
+            self.active -= 1;
+            self.sync_tabs(ui);
+            return;
+        }
+        if i > self.active {
+            self.sync_tabs(ui);
+            return;
+        }
         if self.tabs.is_empty() {
             self.tabs.push(Tab::new());
         }
         self.active = self.active.min(self.tabs.len() - 1);
-        self.reload(ctx);
+        self.reload(ui);
     }
-    fn reload(&mut self, ctx: &egui::Context) {
+    fn reload(&mut self, ui: &AppWindow) {
         let u = self.tabs[self.active].url().to_owned();
-        self.navigate(u, false, ctx);
+        self.navigate(u, false, ui);
     }
-    fn back(&mut self, ctx: &egui::Context, forward: bool) {
+    fn back(&mut self, ui: &AppWindow, forward: bool) {
         let tab = &mut self.tabs[self.active];
         if forward {
             if tab.pos + 1 >= tab.history.len() {
@@ -358,16 +378,14 @@ impl Browser {
             }
             tab.pos -= 1;
         }
-        self.reload(ctx);
+        self.reload(ui);
     }
-    fn key(ctx: &egui::Context, key: Key) -> bool {
-        ctx.input(|i| i.modifiers.ctrl && i.key_pressed(key))
-    }
-    fn run_js(&mut self, ctx: &egui::Context) {
-        if self.js.is_some() || self.console_input.trim().is_empty() {
+    fn run_js(&mut self, s: String, ui: &AppWindow) {
+        if self.js.is_some() || s.trim().is_empty() {
             return;
         }
-        let s = std::mem::take(&mut self.console_input);
+        ui.set_console_input("".into());
+        self.inspector_dirty = true;
         if s.len() > 4096 {
             self.console_log.push("Expression exceeds 4 KiB.".into());
             return;
@@ -376,11 +394,9 @@ impl Browser {
         #[cfg(feature = "javascript")]
         {
             let (tx, rx) = mpsc::channel();
-            let ctx = ctx.clone();
             self.js = Some(rx);
             std::thread::spawn(move || {
                 let _ = tx.send(antariksa::script::isolated(&s));
-                ctx.request_repaint();
             });
         }
         #[cfg(not(feature = "javascript"))]
@@ -388,445 +404,450 @@ impl Browser {
             .push("JavaScript feature not built.".into());
     }
 }
-fn rgb(c: [u8; 3]) -> Color32 {
-    Color32::from_rgb(c[0], c[1], c[2])
+
+fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
+    ModelRc::new(VecModel::from(items))
 }
-fn to_rect(origin: egui::Pos2, r: layout::Rect) -> egui::Rect {
-    egui::Rect::from_min_size(origin + egui::vec2(r.x, r.y), egui::vec2(r.w, r.h))
+fn color(c: [u8; 3]) -> Color {
+    Color::from_rgb_u8(c[0], c[1], c[2])
 }
-fn dom_tree(ui: &mut egui::Ui, e: &Element, depth: usize, remaining: &mut usize) {
+fn dom_tree(output: &mut String, e: &Element, depth: usize, remaining: &mut usize) {
     if *remaining == 0 || depth > 12 {
         return;
     }
     *remaining -= 1;
-    ui.horizontal(|ui| {
-        ui.add_space(depth as f32 * 9.);
-        ui.monospace(format!(
-            "<{}{}>",
-            e.tag,
-            e.id.as_ref().map(|id| format!("#{id}")).unwrap_or_default()
-        ));
-    });
+    output.push_str(&format!(
+        "{}<{}{}>\n",
+        "  ".repeat(depth),
+        e.tag,
+        e.id.as_ref().map(|id| format!("#{id}")).unwrap_or_default()
+    ));
     for child in &e.children {
         if let Node::Element(e) = child {
-            dom_tree(ui, e, depth + 1, remaining)
+            dom_tree(output, e, depth + 1, remaining);
         }
     }
 }
-impl eframe::App for Browser {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        self.poll(ctx);
-        if Self::key(ctx, Key::T) {
-            self.new_tab(ctx)
-        }
-        if Self::key(ctx, Key::W) {
-            self.close_tab(ctx)
-        }
-        if Self::key(ctx, Key::R) {
-            self.reload(ctx)
-        }
-        if Self::key(ctx, Key::L) {
-            self.focus_address = true
-        }
-        if Self::key(ctx, Key::F) {
-            self.find = !self.find
-        }
-        if ctx.input(|i| i.key_pressed(Key::F12)) {
-            self.tools = if self.tools == Tools::Closed {
-                Tools::Dom
-            } else {
-                Tools::Closed
-            }
-        }
-        let chrome = if self.dark {
-            Color32::from_rgb(24, 32, 36)
-        } else {
-            Color32::from_rgb(232, 239, 236)
-        };
-        egui::TopBottomPanel::top("tabs")
-            .frame(Frame::default().fill(chrome).inner_margin(Margin::same(8)))
-            .show(ctx, |ui| {
-                let mut selection = None;
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("A")
-                            .strong()
-                            .size(21.)
-                            .color(Color32::from_rgb(78, 187, 150)),
-                    );
-                    egui::ScrollArea::horizontal()
-                        .id_salt("tab_strip")
-                        .max_width((ui.available_width() - 65.).max(80.))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                for (i, t) in self.tabs.iter().enumerate() {
-                                    let title: String = t.title.chars().take(24).collect();
-                                    if ui.selectable_label(i == self.active, title).clicked() {
-                                        selection = Some(i)
-                                    }
-                                }
-                            });
-                        });
-                    if ui
-                        .small_button("+")
-                        .on_hover_text("New tab · Ctrl+T")
-                        .clicked()
-                    {
-                        self.new_tab(ctx)
-                    }
-                    if ui
-                        .small_button("×")
-                        .on_hover_text("Close tab · Ctrl+W")
-                        .clicked()
-                    {
-                        self.close_tab(ctx)
-                    }
-                });
-                if let Some(i) = selection {
-                    self.tab(i, ctx);
-                }
-            });
-        egui::TopBottomPanel::top("navigation")
-            .frame(Frame::default().fill(chrome).inner_margin(Margin::same(8)))
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(self.tabs[self.active].pos > 0, egui::Button::new("‹ Back"))
-                        .clicked()
-                    {
-                        self.back(ctx, false)
-                    }
-                    if ui
-                        .add_enabled(
-                            self.tabs[self.active].pos + 1 < self.tabs[self.active].history.len(),
-                            egui::Button::new("›"),
-                        )
-                        .on_hover_text("Forward")
-                        .clicked()
-                    {
-                        self.back(ctx, true)
-                    }
-                    if ui.button("↻").on_hover_text("Reload").clicked() {
-                        self.reload(ctx)
-                    }
-                    if ui.button("Home").clicked() {
-                        self.navigate(HOME.into(), true, ctx)
-                    }
-                    let response = ui.add_sized(
-                        [(ui.available_width() - 183.).max(90.), 32.],
-                        egui::TextEdit::singleline(&mut self.address)
-                            .hint_text("Search Akṣaya or enter an HTTPS address")
-                            .char_limit(4096),
-                    );
-                    if self.focus_address {
-                        response.request_focus();
-                        self.focus_address = false;
-                    }
-                    if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                        self.submit(ctx)
-                    }
-                    if ui.button("Go").clicked() {
-                        self.submit(ctx)
-                    }
-                    if ui.button("Find").clicked() {
-                        self.find = !self.find
-                    }
-                    if ui
-                        .button("Dev")
-                        .on_hover_text("Developer tools · F12")
-                        .clicked()
-                    {
-                        self.tools = if self.tools == Tools::Closed {
-                            Tools::Dom
-                        } else {
-                            Tools::Closed
-                        }
-                    }
-                    if ui
-                        .button(if self.dark { "Light" } else { "Dark" })
-                        .clicked()
-                    {
-                        self.dark = !self.dark;
-                        ctx.set_visuals(if self.dark {
-                            egui::Visuals::dark()
-                        } else {
-                            egui::Visuals::light()
-                        });
-                    }
-                });
-                if self.find {
-                    ui.horizontal(|ui| {
-                        ui.label("Highlight words");
-                        ui.text_edit_singleline(&mut self.needle);
-                        if ui.button("Clear").clicked() {
-                            self.needle.clear();
-                        }
-                        if ui.button("Close").clicked() {
-                            self.find = false;
-                            self.needle.clear();
-                        }
-                    });
-                }
-            });
-        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(&self.search_status).size(12.));
-                ui.separator();
-                ui.label(
-                    RichText::new(if self.loading {
-                        "Loading document…".into()
-                    } else {
-                        self.page
-                            .as_ref()
-                            .map(|p| {
-                                format!(
-                                    "{} · {} KiB · {} nodes · {} CSS rules",
-                                    p.status,
-                                    p.bytes / 1024,
-                                    p.document.node_count,
-                                    p.document.rule_count
-                                )
-                            })
-                            .unwrap_or_else(|| "Independent Rust engine".into())
+impl Browser {
+    fn sync_tabs(&self, ui: &AppWindow) {
+        ui.set_tabs(model(
+            self.tabs
+                .iter()
+                .enumerate()
+                .map(|(i, t)| TabView {
+                    title: t.title.chars().take(75).collect::<String>().into(),
+                    active: i == self.active,
+                })
+                .collect(),
+        ));
+        let t = &self.tabs[self.active];
+        ui.set_can_back(t.pos > 0);
+        ui.set_can_forward(t.pos + 1 < t.history.len());
+        ui.set_can_new(self.tabs.len() < MAX_TABS);
+    }
+    fn sync_forms(&self, ui: &AppWindow) {
+        let forms = self
+            .page
+            .as_ref()
+            .map(|p| p.document.forms.as_slice())
+            .unwrap_or(&[]);
+        ui.set_form_count(forms.len() as i32);
+        ui.set_form_index(self.form_index as i32);
+        let items = forms
+            .get(self.form_index)
+            .map(|form| {
+                form.fields
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, f)| !f.hidden)
+                    .map(|(i, f)| FormField {
+                        index: i as i32,
+                        label: f.label.clone().into(),
+                        value: f.value.clone().into(),
+                        options: model(
+                            f.options
+                                .iter()
+                                .map(|(_, l)| SharedString::from(l.as_str()))
+                                .collect(),
+                        ),
+                        selected_index: f
+                            .options
+                            .iter()
+                            .position(|(v, _)| *v == f.value)
+                            .unwrap_or(0) as i32,
                     })
-                    .size(12.),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new("0.5.0 preview").size(12.));
-                });
-            });
-        });
-        if self.tools != Tools::Closed {
-            egui::SidePanel::right("developer").default_width(330.).min_width(240.).show(ctx,|ui|{
-            ui.horizontal(|ui|{ui.heading("Developer tools");if ui.button("×").clicked(){self.tools=Tools::Closed;}});
-            ui.horizontal_wrapped(|ui|{for (t,name) in [(Tools::Dom,"DOM"),(Tools::Source,"Source"),(Tools::Network,"Network"),(Tools::Console,"Console")]{ui.selectable_value(&mut self.tools,t,name);}});
-            ui.separator();
-            match self.tools{
-                Tools::Dom=>{if let Some(p)=&self.page{ui.label(format!("{} nodes projected",p.document.node_count));egui::ScrollArea::vertical().show(ui,|ui|{let mut limit=512;dom_tree(ui,&p.document.root,0,&mut limit);});}else{ui.label("No document.");}}
-                Tools::Source=>{if let Some(p)=&self.page{ui.label("First 16 KiB of received/normalized source");let source=&p.document.source;let mut end=source.len().min(16384);while !source.is_char_boundary(end){end-=1}egui::ScrollArea::both().show(ui,|ui|{ui.monospace(&source[..end]);});}}
-                Tools::Network=>{if let Some(p)=&self.page{ui.label(&p.url);ui.label(&p.status);ui.label(format!("Document bytes: {}\nSame-origin CSS sheets: {}\nScripts not executed: {}",p.bytes,p.stylesheet_count,p.document.scripts));if p.document.truncated{ui.colored_label(Color32::YELLOW,"Document projection was capped.");}}ui.separator();ui.label("No cookies, WebView or automatic cross-origin redirects.");}
-                Tools::Console=>{ui.label("JavaScript sandbox preview");ui.small("Explicit evaluation only. Fresh Boa runtime in a child process; no DOM, fetch or filesystem bindings. Not an OS sandbox.");
-                    egui::ScrollArea::vertical().max_height((ui.available_height()-90.).max(50.)).stick_to_bottom(true).show(ui,|ui|{for line in &self.console_log{ui.monospace(line);}});
-                    let edit=ui.add(egui::TextEdit::singleline(&mut self.console_input).hint_text("6 * 7").char_limit(4096));
-                    if ui.add_enabled(self.js.is_none(),egui::Button::new("Run JavaScript")).clicked()||edit.lost_focus()&&ui.input(|i|i.key_pressed(Key::Enter)){self.run_js(ctx);}
-                    if ui.button("Clear log").clicked(){self.console_log.clear();}
-                }
-                Tools::Closed=>{}
+                    .collect()
+            })
+            .unwrap_or_default();
+        ui.set_form_fields(model(items));
+    }
+    fn field(&mut self, index: i32) -> Option<&mut antariksa::document::Field> {
+        self.page
+            .as_mut()?
+            .document
+            .forms
+            .get_mut(self.form_index)?
+            .fields
+            .get_mut(index as usize)
+            .filter(|f| !f.hidden)
+    }
+    fn quick(&mut self, name: &str, ui: &AppWindow) {
+        let url = match name {
+            "demo" => Some(DEMO.into()),
+            "example" => Some("https://example.org/".into()),
+            "index" | "places" | "shopping" => {
+                self.root.as_ref().map(|root| format!("{root}/{name}"))
             }
-        });
+            _ => None,
+        };
+        if let Some(url) = url {
+            self.navigate(url, true, ui);
         }
-        let mut follow = None;
-        egui::CentralPanel::default().show(ctx, |ui| {
-            if let Some(error) = &self.error {
-                ui.colored_label(Color32::from_rgb(230, 135, 105), error);
+    }
+    fn inspector(&self, mode: i32) -> String {
+        if mode == 3 {
+            return format!("JavaScript console\nExplicit evaluation in a fresh Boa child process. No DOM, network or filesystem bindings. Not an OS sandbox.\n\n{}", self.console_log.join("\n"));
+        }
+        let Some(p) = &self.page else {
+            return "No document.".into();
+        };
+        match mode {
+            0 => {
+                let mut out = format!("{} projected nodes\n\n", p.document.node_count);
+                dom_tree(&mut out, &p.document.root, 0, &mut 512);
+                out
             }
-            if self.loading {
-                ui.spinner();
-                ui.label("Fetching the document directly over HTTP(S)…");
-                return;
+            1 => {
+                let source = &p.document.source;
+                let mut end = source.len().min(16384);
+                while !source.is_char_boundary(end) { end -= 1; }
+                format!("First 16 KiB of normalized source\n\n{}", &source[..end])
             }
-            if self.page.is_none() {
-                if self.tabs[self.active].url() == HOME {
-                    ui.add_space(65.);
-                    ui.vertical_centered(|ui| {
-                        ui.label(RichText::new("Antarikṣa").size(46.).strong().color(
-                            if self.dark {
-                                Color32::from_rgb(119, 211, 178)
-                            } else {
-                                Color32::from_rgb(20, 100, 82)
-                            },
-                        ));
-                        ui.label("An independent browser, built in Rust.");
-                        ui.add_space(22.);
-                        let response = ui.add_sized(
-                            [ui.available_width().min(560.), 42.],
-                            egui::TextEdit::singleline(&mut self.address)
-                                .hint_text("Search the Akṣaya index")
-                                .char_limit(4096)
-                                .id_salt("home_search"),
-                        );
-                        if ui.button("Search").clicked()
-                            || response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
-                        {
-                            self.submit(ctx);
-                        }
-                        ui.add_space(22.);
-                        ui.horizontal_wrapped(|ui| {
-                            if ui.button("Engine lab").clicked() {
-                                follow = Some(DEMO.into());
-                            }
-                            if let Some(root) = &self.root {
-                                if ui.button("Akṣaya index").clicked() {
-                                    follow = Some(format!("{root}/index"));
-                                }
-                                if ui.button("Places").clicked() {
-                                    follow = Some(format!("{root}/places"));
-                                }
-                                if ui.button("Shopping").clicked() {
-                                    follow = Some(format!("{root}/shopping"));
-                                }
-                            }
-                            if ui.button("Example website").clicked() {
-                                follow = Some("https://example.org/".into());
-                            }
-                        });
-                    });
-                } else if self.error.is_some() {
-                    if ui.button("Retry").clicked() {
-                        self.reload(ctx);
-                    }
-                }
-                return;
+            2 => format!("{}\n\n{}\nDocument bytes: {}\nSame-origin stylesheets: {}\nScripts not executed: {}\nTruncated: {}\n\nDirect HTTP(S), no cookies or WebView.", p.url, p.status, p.bytes, p.stylesheet_count, p.document.scripts, p.document.truncated),
+            _ => String::new()
+        }
+    }
+    fn refresh(&mut self, ui: &AppWindow) {
+        ui.set_is_home(self.tabs[self.active].url() == HOME);
+        ui.set_has_page(self.page.is_some());
+        ui.set_loading(self.loading);
+        ui.set_search_ready(self.root.is_some());
+        ui.set_search_status(self.search_status.clone().into());
+        ui.set_error_message(self.error.clone().unwrap_or_default().into());
+        ui.set_console_busy(self.js.is_some());
+        let mode = ui.get_tool_mode();
+        if mode >= 0 && (self.inspector_dirty || self.inspector_mode != mode) {
+            self.inspector_mode = mode;
+            self.inspector_dirty = false;
+            let content = self.inspector(mode);
+            if ui.get_inspector_text().as_str() != content {
+                ui.set_inspector_text(content.into());
             }
-            let page = self.page.as_mut().unwrap();
-            if !page.document.forms.is_empty() {
-                egui::CollapsingHeader::new("Page forms · GET only")
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        for (i, form) in page.document.forms.iter_mut().enumerate() {
-                            ui.push_id(i, |ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    for field in form.fields.iter_mut().filter(|f| !f.hidden) {
-                                        ui.label(&field.label);
-                                        if field.options.is_empty() {
-                                            ui.add(
-                                                egui::TextEdit::singleline(&mut field.value)
-                                                    .desired_width(130.)
-                                                    .char_limit(512),
-                                            );
-                                        } else {
-                                            egui::ComboBox::from_id_salt(&field.name)
-                                                .selected_text(&field.value)
-                                                .show_ui(ui, |ui| {
-                                                    for (value, label) in &field.options {
-                                                        ui.selectable_value(
-                                                            &mut field.value,
-                                                            value.clone(),
-                                                            label,
-                                                        );
-                                                    }
-                                                });
-                                        }
-                                    }
-                                    if ui.button("Submit").clicked() {
-                                        follow = form.target();
-                                    }
-                                });
-                            });
-                        }
-                    });
-            }
-            let width = ui.available_width().max(200.);
+        }
+        if self.reset_scroll {
+            ui.set_page_offset(0.);
+            self.reset_scroll = false;
+            self.band = None;
+        }
+        let mut status = if self.loading {
+            "Fetching document…".to_owned()
+        } else if let Some(error) = &self.error {
+            error.clone()
+        } else if let Some(p) = &self.page {
+            format!(
+                "{} · {} KiB · {} nodes · {} CSS rules",
+                p.status,
+                p.bytes / 1024,
+                p.document.node_count,
+                p.document.rule_count
+            )
+        } else {
+            "Independent Rust engine".into()
+        };
+        if let Some(page) = &self.page {
+            let width = ui.get_page_width().max(200.);
             if self
                 .layout
                 .as_ref()
                 .is_none_or(|(w, _)| (w - width).abs() > 1.)
             {
-                let layout = layout::build(&page.document, width, |text, size| {
-                    ui.fonts(|f| {
-                        f.layout_no_wrap(
-                            text.to_owned(),
-                            FontId::proportional(size),
-                            Color32::WHITE,
-                        )
-                        .size()
-                        .x
-                    })
-                });
-                self.layout = Some((width, layout));
-            }
-            let display = &self.layout.as_ref().unwrap().1;
-            let needle = self.needle.to_lowercase();
-            let mut scroll = egui::ScrollArea::vertical().id_salt("document");
-            if self.reset_scroll {
-                scroll = scroll.vertical_scroll_offset(0.);
-                self.reset_scroll = false;
-            }
-            scroll.show(ui, |ui| {
-                let (rect, _) =
-                    ui.allocate_exact_size(Vec2::new(width, display.height), egui::Sense::hover());
-                let painter = ui.painter().with_clip_rect(ui.clip_rect());
-                painter.rect_filled(rect, 0., Color32::WHITE);
-                for (i, cmd) in display.commands.iter().enumerate() {
-                    match cmd {
-                        Draw::Box {
-                            rect: r,
-                            background,
-                            border,
-                        } => {
-                            let r = to_rect(rect.min, *r);
-                            if !r.intersects(ui.clip_rect()) {
-                                continue;
-                            }
-                            if let Some(c) = background {
-                                painter.rect_filled(r, 0., rgb(*c));
-                            }
-                            if let Some(c) = border {
-                                painter.rect_stroke(
-                                    r,
-                                    0.,
-                                    egui::Stroke::new(1., rgb(*c)),
-                                    egui::StrokeKind::Inside,
-                                );
-                            }
-                        }
-                        Draw::Text {
-                            rect: r,
-                            text,
-                            style,
-                            link,
-                        } => {
-                            let r = to_rect(rect.min, *r);
-                            if !r.intersects(ui.clip_rect()) {
-                                continue;
-                            }
-                            if !needle.is_empty() && text.to_lowercase().contains(&needle) {
-                                painter.rect_filled(r, 2., Color32::from_rgb(255, 228, 125));
-                            }
-                            painter.text(
-                                r.min,
-                                egui::Align2::LEFT_TOP,
-                                text,
-                                FontId::proportional(style.size),
-                                rgb(style.color),
-                            );
-                            if style.bold {
-                                painter.text(
-                                    r.min + egui::vec2(0.4, 0.),
-                                    egui::Align2::LEFT_TOP,
-                                    text,
-                                    FontId::proportional(style.size),
-                                    rgb(style.color),
-                                );
-                            }
-                            if style.underline {
-                                painter.line_segment(
-                                    [
-                                        egui::pos2(r.left(), r.top() + style.size + 2.),
-                                        egui::pos2(r.right(), r.top() + style.size + 2.),
-                                    ],
-                                    egui::Stroke::new(1., rgb(style.color)),
-                                );
-                            }
-                            if let Some(href) = link {
-                                if ui
-                                    .interact(r, ui.id().with(i), egui::Sense::click())
-                                    .on_hover_text(href.as_ref())
-                                    .clicked()
-                                {
-                                    follow = Some(href.to_string());
-                                }
-                            }
-                        }
+                let mut cache = HashMap::new();
+                let display = layout::build(&page.document, width, |word, size| {
+                    let key = (word.to_owned(), size.to_bits());
+                    if let Some(&w) = cache.get(&key) {
+                        return w;
                     }
+                    ui.set_measure_word(word.into());
+                    ui.set_measure_size(size);
+                    let w = ui.get_measured_width();
+                    let w = if w.is_finite() && w > 0. {
+                        w
+                    } else {
+                        word.chars().count() as f32 * size * 0.6
+                    };
+                    if cache.len() < 2048 {
+                        cache.insert(key, w);
+                    }
+                    w
+                });
+                ui.set_content_height(display.height.max(1.));
+                self.layout = Some((width, display));
+                self.band = None;
+            }
+            if let Some((_, display)) = &self.layout {
+                let top = (-ui.get_page_offset()).max(0.);
+                let height = ui.get_page_height().max(1.);
+                let needle = ui.get_needle().to_lowercase();
+                if self.band.as_ref().is_none_or(|(t, h, n)| {
+                    (t - top).abs() > 128. || (h - height).abs() > 1. || *n != needle
+                }) {
+                    let (items, clipped) = project(display, top, height, &needle);
+                    ui.set_paint_items(model(items));
+                    self.band = Some((top, height, needle));
+                    self.band_clipped = clipped;
+                }
+                if self.band_clipped {
+                    status.push_str(" · paint band capped");
                 }
                 if display.limited {
-                    ui.label("Layout limit reached.");
+                    status.push_str(" · layout capped");
+                }
+                status.push_str(&format!(" · {} paint commands", display.commands.len()));
+            }
+        }
+        ui.set_status(status.into());
+    }
+}
+// Retain only visible commands plus overscan inside the Slint model. Preserve
+// original box/text ordering, and release the previous model on every reflow.
+fn project(
+    display: &layout::Layout,
+    top: f32,
+    height: f32,
+    needle: &str,
+) -> (Vec<PaintItem>, bool) {
+    let mut items = Vec::new();
+    for command in &display.commands {
+        let r = match command {
+            Draw::Box { rect, .. } | Draw::Text { rect, .. } => rect,
+        };
+        if r.y + r.h < top - 256. || r.y > top + height + 256. {
+            continue;
+        }
+        if items.len() == 4096 {
+            return (items, true);
+        }
+        let mut item = PaintItem {
+            left: r.x,
+            top: r.y,
+            item_width: r.w,
+            item_height: r.h,
+            fill: Color::from_argb_u8(0, 0, 0, 0),
+            ..Default::default()
+        };
+        match command {
+            Draw::Box {
+                background, border, ..
+            } => {
+                if background.is_none() && border.is_none() {
+                    continue;
+                }
+                if let Some(c) = background {
+                    item.fill = color(*c);
+                }
+                if let Some(c) = border {
+                    item.stroke = color(*c);
+                    item.bordered = true;
+                }
+            }
+            Draw::Text {
+                text, style, link, ..
+            } => {
+                item.text = text.as_str().into();
+                item.ink = color(style.color);
+                item.font_size = style.size;
+                item.bold = style.bold;
+                item.underline = style.underline;
+                item.link = link.as_deref().unwrap_or("").into();
+                if !needle.is_empty() && text.to_lowercase().contains(needle) {
+                    item.fill = color([255, 228, 125]);
+                }
+            }
+        }
+        items.push(item);
+    }
+    (items, false)
+}
+pub fn run() -> Result<(), slint::PlatformError> {
+    let ui = AppWindow::new()?;
+    let browser = Rc::new(RefCell::new(Browser::new(true)));
+    browser.borrow().sync_tabs(&ui);
+    // Keep only weak window handles in callbacks to avoid component cycles.
+    macro_rules! bind {
+        ($method:ident, |$b:ident, $u:ident $(,$arg:ident)*| $body:block) => {{
+            let state = browser.clone();
+            let weak = ui.as_weak();
+            ui.$method(move |$($arg),*| {
+                if let Some($u) = weak.upgrade() {
+                    let mut $b = state.borrow_mut();
+                    $body
+                    $b.refresh(&$u);
                 }
             });
-        });
-        if let Some(url) = follow {
-            self.navigate(url, true, ctx)
+        }}
+    }
+    bind!(on_navigate, |b, u, s| {
+        b.submit(s.as_str(), &u);
+    });
+    bind!(on_new_tab, |b, u| {
+        b.new_tab(&u);
+    });
+    bind!(on_select_tab, |b, u, i| {
+        b.tab(i as usize, &u);
+    });
+    bind!(on_close_tab, |b, u, i| {
+        b.close_tab(i as usize, &u);
+    });
+    bind!(on_close_active, |b, u| {
+        let i = b.active;
+        b.close_tab(i, &u);
+    });
+    bind!(on_back, |b, u| {
+        b.back(&u, false);
+    });
+    bind!(on_forward, |b, u| {
+        b.back(&u, true);
+    });
+    bind!(on_reload, |b, u| {
+        b.reload(&u);
+    });
+    bind!(on_home, |b, u| {
+        b.navigate(HOME.into(), true, &u);
+    });
+    bind!(on_quick_link, |b, u, s| {
+        b.quick(s.as_str(), &u);
+    });
+    bind!(on_form_select, |b, u, i| {
+        if b.page
+            .as_ref()
+            .is_some_and(|p| (i as usize) < p.document.forms.len())
+        {
+            b.form_index = i as usize;
+            b.sync_forms(&u);
         }
+    });
+    bind!(on_form_edit, |b, u, i, s| {
+        if let Some(f) = b.field(i).filter(|f| f.options.is_empty()) {
+            f.value = s.chars().take(512).collect();
+        }
+    });
+    bind!(on_form_option, |b, u, i, k| {
+        if let Some(f) = b.field(i) {
+            if let Some((v, _)) = f.options.get(k as usize) {
+                f.value = v.clone();
+            }
+        }
+    });
+    bind!(on_form_submit, |b, u| {
+        if let Some(url) = b
+            .page
+            .as_ref()
+            .and_then(|p| p.document.forms.get(b.form_index))
+            .and_then(|f| f.target())
+        {
+            b.navigate(url, true, &u);
+        }
+    });
+    bind!(on_run_console, |b, u, s| {
+        b.run_js(s.to_string(), &u);
+    });
+    bind!(on_clear_console, |b, u| {
+        b.console_log.clear();
+        b.inspector_dirty = true;
+    });
+    let timer = slint::Timer::default();
+    let weak = ui.as_weak();
+    let state = browser.clone();
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(80),
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                let mut b = state.borrow_mut();
+                b.poll(&ui);
+                b.refresh(&ui);
+            }
+        },
+    );
+    browser.borrow_mut().refresh(&ui);
+    ui.focus_address();
+    ui.run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn software_window_renders_home_and_document() {
+        use slint::platform::{
+            software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+            Platform, WindowAdapter,
+        };
+        use slint::Rgb8Pixel;
+        struct Headless(Rc<MinimalSoftwareWindow>);
+        impl Platform for Headless {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window.clone())))
+            .expect("headless platform");
+        let ui = AppWindow::new().unwrap();
+        window.set_size(slint::PhysicalSize::new(1000, 720));
+        let mut browser = Browser::new(false);
+        browser.sync_tabs(&ui);
+        browser.refresh(&ui);
+        ui.show().unwrap();
+        window.set_size(slint::PhysicalSize::new(1000, 720));
+        browser.refresh(&ui);
+        let mut pixels = vec![Rgb8Pixel::default(); 1000 * 720];
+        window.request_redraw();
+        assert!(window.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, 1000);
+        }));
+        assert!(pixels.iter().any(|p| *p != pixels[0]));
+        let home_pixel = pixels[1000 * 350 + 10];
+        browser.navigate(DEMO.into(), true, &ui);
+        browser.refresh(&ui);
+        assert!(slint::Model::row_count(&ui.get_paint_items()) > 8);
+        window.request_redraw();
+        assert!(window.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, 1000);
+        }));
+        assert_ne!(home_pixel, pixels[1000 * 350 + 10]);
+        // Optional local screenshot, not written by CI.
+        if let Some(path) = std::env::var_os("ANTARIKSA_SMOKE_PPM") {
+            let mut out = std::fs::File::create(path).unwrap();
+            use std::io::Write;
+            write!(out, "P6\n1000 720\n255\n").unwrap();
+            for p in pixels {
+                out.write_all(&[p.r, p.g, p.b]).unwrap();
+            }
+        }
+        ui.hide().unwrap();
+    }
+    #[test]
+    fn paint_projection_is_bounded_and_overscanned() {
+        let page = network::demo();
+        let display = layout::build(&page.document, 640., |s, size| {
+            s.chars().count() as f32 * size * 0.6
+        });
+        let (items, limited) = project(&display, 0., 300., "");
+        assert!(!items.is_empty() && !limited);
+        assert!(items.iter().all(|i| i.top <= 556.));
+        assert!(project(&display, display.height + 1000., 300., "")
+            .0
+            .is_empty());
     }
 }

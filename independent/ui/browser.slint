@@ -1,0 +1,316 @@
+import { Button, LineEdit, ScrollView, ComboBox, AboutSlint, Palette } from "std-widgets.slint";
+
+export struct TabView { title: string, active: bool }
+export struct PaintItem {
+    left: length, top: length, item-width: length, item-height: length,
+    fill: color, stroke: color, bordered: bool, text: string,
+    ink: color, font-size: length, bold: bool, underline: bool, link: string,
+}
+export struct FormField { index: int, label: string, value: string, options: [string], selected-index: int }
+
+component ChromeButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> selected: false;
+    in property <color> ink;
+    in property <color> accent;
+    in property <color> surface;
+    callback clicked();
+    min-width: 35px;
+    width: max(35px, label-text.preferred-width + 22px);
+    height: 34px;
+    border-radius: 7px;
+    background: selected ? accent : hit.has-hover && enabled || keys.has-focus ? surface : transparent;
+    accessible-role: button;
+    accessible-label: label;
+    label-text := Text { text: root.label; color: root.selected ? #ffffff : root.enabled ? root.ink : #87918e; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
+    keys := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+    hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { keys.focus(); root.clicked(); } }
+}
+
+export component AppWindow inherits Window {
+    title: "Antarikṣa";
+    preferred-width: 1180px;
+    preferred-height: 800px;
+    min-width: 760px;
+    min-height: 520px;
+    in-out property <bool> dark: true;
+    property <color> shell-bg: dark ? #131e20 : #e4ece9;
+    property <color> panel: dark ? #1d2c2d : #f8fbfa;
+    property <color> hover-bg: dark ? #304344 : #d3e2dd;
+    property <color> ink: dark ? #ecf5f0 : #172c28;
+    property <color> muted: dark ? #9db5ae : #526b62;
+    property <color> accent: dark ? #347c68 : #216954;
+    in property <[TabView]> tabs;
+    in property <bool> can-back;
+    in property <bool> can-forward;
+    in property <bool> can-new: true;
+    in-out property <string> address;
+    in property <bool> is-home: true;
+    in property <bool> loading;
+    in property <bool> has-page;
+    in property <string> error-message;
+    in property <string> status: "Independent Rust engine";
+    in property <string> search-status;
+    in property <bool> search-ready;
+    in-out property <bool> finding;
+    in-out property <string> needle;
+    in-out property <int> tool-mode: -1;
+    in property <string> inspector-text;
+    in property <bool> console-busy;
+    in-out property <string> console-input;
+    in-out property <bool> about-open;
+    in property <[PaintItem]> paint-items;
+    in property <length> content-height: 1px;
+    out property <length> page-width: page-scroll.visible-width;
+    out property <length> page-height: page-scroll.visible-height;
+    in-out property <length> page-offset <=> page-scroll.viewport-y;
+    in property <string> measure-word;
+    in property <length> measure-size: 14px;
+    out property <length> measured-width: measure-probe.preferred-width;
+    in property <[FormField]> form-fields;
+    in property <int> form-count;
+    in property <int> form-index;
+    in-out property <bool> forms-open: true;
+    callback navigate(string);
+    callback select-tab(int);
+    callback close-tab(int);
+    callback new-tab();
+    callback back();
+    callback forward();
+    callback reload();
+    callback home();
+    callback quick-link(string);
+    callback form-select(int);
+    callback form-edit(int, string);
+    callback form-option(int, int);
+    callback form-submit();
+    callback run-console(string);
+    callback clear-console();
+    public function focus-address() { address-box.focus(); address-box.select-all(); }
+    public function shortcuts(event: KeyEvent) -> EventResult {
+        if event.text == Key.F12 { root.tool-mode = root.tool-mode < 0 ? 0 : -1; return accept; }
+        if event.modifiers.control {
+            if event.text == "l" || event.text == "L" { root.focus-address(); return accept; }
+            if event.text == "t" || event.text == "T" { root.new-tab(); return accept; }
+            if event.text == "w" || event.text == "W" { root.close-active(); return accept; }
+            if event.text == "r" || event.text == "R" { root.reload(); return accept; }
+            if event.text == "f" || event.text == "F" { root.finding = !root.finding; if !root.finding { root.needle = ""; } return accept; }
+        }
+        return reject;
+    }
+    callback close-active();
+    background: shell-bg;
+    init => { Palette.color-scheme = ColorScheme.dark; }
+    measure-probe := Text { visible: false; width: 1px; height: 1px; text: root.measure-word; font-size: root.measure-size; font-weight: 700; }
+    scope := FocusScope {
+        width: parent.width; height: parent.height;
+        key-pressed(event) => { root.shortcuts(event) }
+        VerticalLayout {
+        spacing: 0px;
+        Rectangle {
+            height: 48px;
+            background: root.shell-bg;
+            HorizontalLayout {
+                padding: 7px; spacing: 7px;
+                Rectangle {
+                    width: 36px; height: 34px; border-radius: 9px; background: root.accent;
+                    Text { text: "A"; color: white; font-size: 23px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                ScrollView {
+                    horizontal-stretch: 1;
+                    viewport-width: max(self.visible-width, root.tabs.length * 166px);
+                    viewport-height: self.visible-height;
+                    HorizontalLayout {
+                        width: parent.width; height: 34px; spacing: 5px;
+                        for tab[i] in root.tabs: Rectangle {
+                            width: 160px; height: 34px; border-radius: 8px;
+                            background: tab.active ? root.panel : root.hover-bg;
+                            HorizontalLayout {
+                                padding-left: 11px; padding-right: 4px; spacing: 4px;
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    Text { text: tab.title; color: root.ink; overflow: elide; vertical-alignment: center; font-size: 13px; font-weight: tab.active ? 700 : 400; }
+                                    TouchArea { clicked => { root.select-tab(i); } }
+                                }
+                                ChromeButton { label: "×"; width: 30px; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.close-tab(i); } }
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                }
+                ChromeButton { label: "+"; enabled: root.can-new; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.new-tab(); } }
+                ChromeButton { label: "About"; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.about-open = !root.about-open; } }
+            }
+        }
+        Rectangle {
+            background: root.panel; height: 53px;
+            HorizontalLayout {
+                padding: 8px; spacing: 6px; alignment: center;
+                ChromeButton { label: "←"; enabled: root.can-back; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.back(); } }
+                ChromeButton { label: "→"; enabled: root.can-forward; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.forward(); } }
+                ChromeButton { label: "↻"; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.reload(); } }
+                ChromeButton { label: "Home"; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.home(); } }
+                address-box := LineEdit {
+                    horizontal-stretch: 1; text <=> root.address;
+                    placeholder-text: "Search Akṣaya or enter an address";
+                    key-pressed(e) => { root.shortcuts(e) }
+                    accepted => { root.navigate(self.text); }
+                }
+                ChromeButton { label: "Go"; selected: true; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.navigate(root.address); } }
+                ChromeButton { label: "Find"; selected: root.finding; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.finding = !root.finding; if !root.finding { root.needle = ""; } } }
+                ChromeButton { label: "Dev"; selected: root.tool-mode >= 0; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.tool-mode = root.tool-mode < 0 ? 0 : -1; } }
+                ChromeButton { label: root.dark ? "Light" : "Dark"; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.dark = !root.dark; Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; } }
+            }
+        }
+        if root.finding: Rectangle {
+            height: 43px; background: root.panel;
+            HorizontalLayout { padding: 5px; spacing: 6px;
+                Text { text: "Highlight words"; color: root.ink; vertical-alignment: center; }
+                LineEdit { text <=> root.needle; horizontal-stretch: 1; }
+                Button { text: "Clear"; clicked => { root.needle = ""; } }
+                Button { text: "Close"; clicked => { root.finding = false; root.needle = ""; } }
+            }
+        }
+        HorizontalLayout {
+            spacing: 1px; vertical-stretch: 1;
+            Rectangle {
+                horizontal-stretch: 1; clip: true;
+                background: root.panel;
+                VerticalLayout {
+                    spacing: 0px;
+                    if root.form-count > 0: Rectangle {
+                        background: root.panel;
+                        height: root.forms-open ? min(205px, 62px + root.form-fields.length * 38px) : 42px;
+                        VerticalLayout {
+                            padding: 6px; spacing: 4px;
+                            HorizontalLayout {
+                                Button { text: root.forms-open ? "Hide GET form" : "Show GET form"; clicked => { root.forms-open = !root.forms-open; } }
+                                Text { text: "Form " + (root.form-index + 1) + " / " + root.form-count; color: root.ink; vertical-alignment: center; }
+                                Button { text: "‹"; enabled: root.form-index > 0; clicked => { root.form-select(root.form-index - 1); } }
+                                Button { text: "›"; enabled: root.form-index + 1 < root.form-count; clicked => { root.form-select(root.form-index + 1); } }
+                                Rectangle { horizontal-stretch: 1; }
+                                Button { text: "Submit GET"; clicked => { root.form-submit(); } }
+                            }
+                            if root.forms-open: ScrollView {
+                                vertical-stretch: 1; viewport-width: self.visible-width;
+                                viewport-height: root.form-fields.length * 38px;
+                                VerticalLayout {
+                                    spacing: 3px;
+                                    for field in root.form-fields: HorizontalLayout {
+                                        height: 35px; spacing: 6px;
+                                        Text { text: field.label; color: root.ink; min-width: 100px; max-width: 160px; overflow: elide; vertical-alignment: center; }
+                                        if field.options.length == 0: LineEdit { text: field.value; horizontal-stretch: 1; edited(t) => { root.form-edit(field.index, t); } }
+                                        if field.options.length > 0: ComboBox { horizontal-stretch: 1; model: field.options; current-index: field.selected-index; selected => { root.form-option(field.index, self.current-index); } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        vertical-stretch: 1; clip: true; background: root.has-page ? white : root.panel;
+                        page-scroll := ScrollView {
+                            width: parent.width; height: parent.height;
+                            visible: root.has-page;
+                            viewport-width: self.visible-width;
+                            viewport-height: max(root.content-height, self.visible-height);
+                            for item in root.paint-items: Rectangle {
+                                x: item.left; y: item.top; width: item.item-width; height: item.item-height;
+                                background: item.fill; border-color: item.stroke; border-width: item.bordered ? 1px : 0px;
+                                if item.text != "": Text {
+                                    text: item.text; color: item.ink; font-size: item.font-size;
+                                    font-weight: item.bold ? 700 : 400; vertical-alignment: top; horizontal-alignment: left;
+                                }
+                                if item.underline: Rectangle { height: 1px; y: min(parent.height - 1px, item.font-size + 2px); background: item.ink; }
+                                if item.link != "": TouchArea { mouse-cursor: pointer; clicked => { root.navigate(item.link); } }
+                            }
+                        }
+                        if !root.has-page: VerticalLayout {
+                            alignment: center; padding: 30px; spacing: 14px;
+                            if root.loading: Text { text: "Fetching document directly over HTTP(S)…"; color: root.ink; horizontal-alignment: center; }
+                            if root.error-message != "": Text { text: root.error-message; color: root.dark ? #ffbba5 : #953b23; wrap: word-wrap; horizontal-alignment: center; }
+                            if root.is-home && !root.loading: VerticalLayout {
+                                alignment: center; spacing: 15px;
+                                Text { text: "Antarikṣa"; font-size: 46px; font-weight: 700; color: root.ink; horizontal-alignment: center; }
+                                Text { text: "An independent Rust browser"; font-size: 16px; color: root.muted; horizontal-alignment: center; }
+                                HorizontalLayout { alignment: center; spacing: 8px;
+                                    LineEdit { text <=> root.address; placeholder-text: "Search the Akṣaya index"; min-width: 150px; max-width: 490px; horizontal-stretch: 1; key-pressed(e) => { root.shortcuts(e) }
+                    accepted => { root.navigate(self.text); } }
+                                    Button { text: "Search"; primary: true; clicked => { root.navigate(root.address); } }
+                                }
+                                HorizontalLayout { alignment: center; spacing: 8px;
+                                    Button { text: "Engine lab"; clicked => { root.quick-link("demo"); } }
+                                    Button { text: "Index"; enabled: root.search-ready; clicked => { root.quick-link("index"); } }
+                                    Button { text: "Places"; enabled: root.search-ready; clicked => { root.quick-link("places"); } }
+                                    Button { text: "Shopping"; enabled: root.search-ready; clicked => { root.quick-link("shopping"); } }
+                                }
+                                HorizontalLayout { alignment: center; Button { text: "Example website"; clicked => { root.quick-link("example"); } } }
+                            }
+                            if !root.loading && !root.is-home: HorizontalLayout { alignment: center; Button { text: "Retry"; clicked => { root.reload(); } } }
+                        }
+                    }
+                }
+            }
+            if root.tool-mode >= 0: Rectangle {
+                background: root.panel; width: min(350px, root.width * 0.43);
+                VerticalLayout {
+                    padding: 10px; spacing: 7px;
+                    HorizontalLayout {
+                        Text { text: "Developer tools"; font-weight: 700; color: root.ink; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; }
+                        Button { text: "×"; clicked => { root.tool-mode = -1; } }
+                    }
+                    HorizontalLayout {
+                        spacing: 3px;
+                        for t[i] in ["DOM", "Source", "Network", "Console"]: ChromeButton { label: t; selected: i == root.tool-mode; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.tool-mode = i; } }
+                    }
+                    ScrollView {
+                        vertical-stretch: 1; viewport-width: self.visible-width;
+                        Text { text: root.inspector-text; width: parent.width; color: root.ink; font-size: 12px; wrap: word-wrap; }
+                    }
+                    if root.tool-mode == 3: VerticalLayout {
+                        spacing: 5px;
+                        LineEdit { text <=> root.console-input; placeholder-text: "6 * 7"; accepted => { root.run-console(self.text); } }
+                        HorizontalLayout {
+                            Button { text: "Run JavaScript"; enabled: !root.console-busy; clicked => { root.run-console(root.console-input); } }
+                            Button { text: "Clear"; clicked => { root.clear-console(); } }
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle {
+            height: 29px; background: root.shell-bg;
+            HorizontalLayout {
+                padding-left: 10px; padding-right: 10px; spacing: 12px;
+                Text { text: root.search-status; color: root.muted; font-size: 11px; vertical-alignment: center; overflow: elide; max-width: 270px; }
+                Text { text: root.status; color: root.muted; font-size: 11px; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
+                Text { text: "0.6.0 preview"; color: root.muted; font-size: 11px; vertical-alignment: center; }
+            }
+        }
+    }
+    }
+    if root.about-open: Rectangle {
+        background: #00000099;
+        TouchArea { clicked => { root.about-open = false; } }
+        Rectangle {
+            width: min(440px, root.width - 36px); height: 265px; x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+            background: root.panel; border-radius: 12px; border-width: 1px; border-color: root.hover-bg;
+            TouchArea {}
+            VerticalLayout {
+                padding: 20px; spacing: 12px;
+                Text { text: "Antarikṣa 0.6.0"; color: root.ink; font-size: 24px; font-weight: 700; }
+                Text { text: "Independent Rust document engine. Native Slint software-rendered desktop."; color: root.muted; wrap: word-wrap; }
+                AboutSlint {}
+                Rectangle { vertical-stretch: 1; }
+                Button { text: "Close"; clicked => { root.about-open = false; } }
+            }
+        }
+    }
+}

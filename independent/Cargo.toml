@@ -1,21 +1,28 @@
 [package]
 name = "antariksa"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 description = "Independent Rust browser preview"
 license = "MIT"
 
 [features]
 default = ["desktop", "javascript"]
-desktop = ["dep:eframe"]
+desktop = ["dep:slint", "dep:slint-build", "dep:fontique"]
 javascript = ["dep:boa_engine"]
 
 [dependencies]
 scraper = { version = "=0.22.0", default-features = false }
 url = "2.5"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
-eframe = { version = "=0.31.1", optional = true, default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+slint = { version = "=1.15.1", optional = true, default-features = false, features = ["std", "backend-winit", "renderer-software", "software-renderer-systemfonts", "compat-1-2"] }
 boa_engine = { version = "=0.20.0", optional = true, default-features = false }
+
+# Dynamically discover the host fontconfig library on Linux.
+[target.'cfg(target_os = "linux")'.dependencies]
+fontique = { version = "0.7", default-features = false, features = ["fontconfig-dlopen"], optional = true }
+
+[build-dependencies]
+slint-build = { version = "=1.15.1", optional = true }
 
 [profile.release]
 opt-level = 2

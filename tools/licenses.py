@@ -20,6 +20,12 @@ for pkg in sorted(meta["packages"], key=lambda x: (x["name"], x["version"])):
     name = pkg["name"] + "-" + pkg["version"]
     texts = [p for p in folder.iterdir() if p.is_file() and
              p.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE", "COPYRIGHT"))]
+    # Slint and some other crates use an SPDX/REUSE LICENSES directory.
+    # Preserve those files as well as traditional root notices.
+    for directory in ("LICENSES", "licenses", "LICENCES"):
+        license_dir = folder / directory
+        if license_dir.is_dir():
+            texts.extend(p for p in license_dir.rglob("*") if p.is_file() and p not in texts)
     if pkg.get("license_file"):
         p = folder / pkg["license_file"]
         if p.is_file() and p not in texts:
@@ -29,7 +35,9 @@ for pkg in sorted(meta["packages"], key=lambda x: (x["name"], x["version"])):
         out = dest / name
         out.mkdir(exist_ok=True)
         for p in texts:
-            shutil.copyfile(p, out / p.name)
+            target_file = out / p.relative_to(folder) if p.is_relative_to(folder) else out / p.name
+            target_file.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(p, target_file)
     else:
         records[-1] += " [No root license text found; consult upstream package source]"
 (dest / "licenses.txt").write_text("\n".join(records)+"\n", encoding="utf-8")

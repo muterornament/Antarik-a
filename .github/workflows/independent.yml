@@ -1,7 +1,7 @@
 name: Antariksa independent Rust
 on:
   push:
-    branches: [main]
+    branches: [main, slint-native]
   workflow_dispatch:
 permissions:
   contents: write
@@ -88,13 +88,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/licenses.py engine/Cargo.toml package/THIRD_PARTY/Akshaya
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Compress-Archive -Path package/* -DestinationPath Antariksa-0.5.0-windows-x64.zip -Force
-          (Get-FileHash Antariksa-0.5.0-windows-x64.zip -Algorithm SHA256).Hash + "  Antariksa-0.5.0-windows-x64.zip" | Set-Content -Encoding ascii SHA256SUMS.txt
+          Compress-Archive -Path package/* -DestinationPath Antariksa-0.6.0-windows-x64.zip -Force
+          (Get-FileHash Antariksa-0.6.0-windows-x64.zip -Algorithm SHA256).Hash + "  Antariksa-0.6.0-windows-x64.zip" | Set-Content -Encoding ascii SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: Antariksa-independent-0.5.0-windows-x64
+          name: Antariksa-independent-0.6.0-windows-x64
           path: |
-            Antariksa-0.5.0-windows-x64.zip
+            Antariksa-0.6.0-windows-x64.zip
             SHA256SUMS.txt
           if-no-files-found: error
       - name: Publish independent preview
@@ -103,10 +103,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view v0.5.0-preview --repo "${{ github.repository }}" 2>$null
+          gh release view v0.6.0-preview --repo "${{ github.repository }}" 2>$null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload v0.5.0-preview Antariksa-0.5.0-windows-x64.zip SHA256SUMS.txt --clobber --repo "${{ github.repository }}"
+            gh release upload v0.6.0-preview Antariksa-0.6.0-windows-x64.zip SHA256SUMS.txt --clobber --repo "${{ github.repository }}"
           } else {
-            gh release create v0.5.0-preview Antariksa-0.5.0-windows-x64.zip SHA256SUMS.txt --target "${{ github.sha }}" --prerelease --title "Antariksa 0.5.0 Independent Rust preview" --notes "First Rust-native desktop preview, no Edge, WebView2, Chromium, or WebKit. HTML5 tree projection, bounded CSS cascade/flow layout, direct TLS, tabbed chrome, basic GET forms, developer tools and explicit Boa console in a time-limited child process. Akshaya 0.6 bundled. Not a standards-complete or security-audited browser; automatic website JavaScript, images and many CSS features are not supported." --repo "${{ github.repository }}"
+            gh release create v0.6.0-preview Antariksa-0.6.0-windows-x64.zip SHA256SUMS.txt --target "${{ github.sha }}" --prerelease --title "Antariksa 0.6.0 Slint native preview" --notes "Native Slint software-rendered Rust desktop, no Edge, WebView2, Chromium, WebKit or OpenGL requirement. Viewport-bounded document paint model, redesigned tabs, home and developer tools. HTML5 tree projection, bounded CSS cascade/flow layout, direct TLS, tabbed chrome, basic GET forms, developer tools and explicit Boa console in a time-limited child process. Akshaya 0.6 bundled. Not a standards-complete or security-audited browser; automatic website JavaScript, images and many CSS features are not supported." --repo "${{ github.repository }}"
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

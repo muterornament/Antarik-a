@@ -62,7 +62,7 @@ pub fn demo() -> Page {
 pub fn fetch(input: &str) -> Result<Page, String> {
     let mut url = http_url(input).ok_or("Invalid HTTP(S) URL")?;
     let client = Client::builder()
-        .user_agent("Antariksa/0.5")
+        .user_agent(concat!("Antariksa/", env!("CARGO_PKG_VERSION")))
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(12))

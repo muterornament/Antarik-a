@@ -30,17 +30,7 @@ fn main() {
     }
     #[cfg(feature = "desktop")]
     {
-        let options = eframe::NativeOptions {
-            viewport: eframe::egui::ViewportBuilder::default()
-                .with_inner_size([1180., 800.])
-                .with_min_inner_size([780., 520.]),
-            ..Default::default()
-        };
-        if let Err(e) = eframe::run_native(
-            "Antarikṣa",
-            options,
-            Box::new(|cc| Ok(Box::new(app::Browser::new(cc)))),
-        ) {
+        if let Err(e) = app::run() {
             eprintln!("{e}");
             std::process::exit(1);
         }
