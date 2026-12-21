@@ -12,6 +12,7 @@
 #include <memory>
 #include <vector>
 #include "reader.hpp"
+#include "find.hpp"
 #include "navigation.hpp"
 #include "win_support.hpp"
 #include "chrome.hpp"
@@ -70,7 +71,7 @@ Result fetch(std::wstring url){
     std::wstring host(parts.lpszHostName,parts.dwHostNameLength);
     std::wstring path=parts.dwUrlPathLength?std::wstring(parts.lpszUrlPath,parts.dwUrlPathLength):L"/";
     if(parts.dwExtraInfoLength)path.append(parts.lpszExtraInfo,parts.dwExtraInfoLength);
-    Internet session(WinHttpOpen(L"Antariksa-Lite/0.3",antariksa::loopback(utf8(url))?WINHTTP_ACCESS_TYPE_NO_PROXY:WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0));
+    Internet session(WinHttpOpen(L"Antariksa-Lite/0.4",antariksa::loopback(utf8(url))?WINHTTP_ACCESS_TYPE_NO_PROXY:WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0));
     if(!session)return fail(L"Unable to start network session");
     if(!WinHttpSetTimeouts(session.h,5000,5000,5000,5000))return fail(L"Unable to set connection timeouts");
     Internet connection(WinHttpConnect(session.h,host.c_str(),parts.nPort,0));
@@ -113,14 +114,14 @@ Result fetch(std::wstring url){
     return r;
 }
 struct Mailbox {std::mutex mutex;std::unique_ptr<Result> result;};
-enum : UINT {BACK=1,FORWARD,RELOAD,HOME,GO,OPEN,SOURCE,LINKS,ADDRESS,BODY,STATUS,INSPECT,FOCUS,COPY_LINK,TICK=100};
+enum : UINT {BACK=1,FORWARD,RELOAD,HOME,GO,OPEN,SOURCE,LINKS,ADDRESS,BODY,STATUS,INSPECT,FOCUS,COPY_LINK,FIND_OPEN,FIND_NEXT,FIND_PREV,FIND_CLOSE,OUTLINE,INDEX_PAGE,TICK=100};
 struct Lite {
-    HWND window=nullptr,address=nullptr,body=nullptr,links=nullptr,status=nullptr,heading=nullptr,mode=nullptr;
+    HWND window=nullptr,address=nullptr,body=nullptr,links=nullptr,status=nullptr,heading=nullptr,mode=nullptr,find_input=nullptr;
     HINSTANCE instance=nullptr;HFONT ui=nullptr,reading=nullptr,mono=nullptr;
     std::vector<std::pair<UINT,HWND>> buttons;
     std::vector<std::wstring> destinations,history;size_t pos=0;
     std::shared_ptr<Mailbox> pending;
-    Result page;bool source=false;
+    Result page;bool source=false,outline=false,find_open=false;
     fs::path dir,data;Handle job,child,pipe;std::string root,startup;ULONGLONG started=0;
     void say(const std::wstring& s){SetWindowTextW(status,s.c_str());}
     HWND control(const wchar_t* cls,const wchar_t* name,DWORD style,UINT id,DWORD ex=0){
@@ -136,9 +137,15 @@ struct Lite {
         for(UINT id:{BACK,FORWARD,RELOAD,HOME}){MoveWindow(find(id),x,65,66,30,TRUE);x+=70;}
         int aw=std::max(100,w-x-254);MoveWindow(address,x,65,aw,30,TRUE);x+=aw+4;
         for(UINT id:{GO,OPEN,SOURCE,INSPECT}){MoveWindow(find(id),x,65,59,30,TRUE);x+=62;}
-        int bottom=std::max(104,h-32),side=std::clamp(w/3,200,340);
-        MoveWindow(body,12,103,std::max(0,w-side-30),bottom-103,TRUE);
-        MoveWindow(links,w-side-12,103,side,bottom-103,TRUE);
+        int top=find_open?143:103;
+        int bottom=std::max(top+40,h-32),side=std::clamp(w/3,200,340);
+        ShowWindow(find_input,find_open?SW_SHOW:SW_HIDE);
+        MoveWindow(find_input,12,105,std::max(120,w-300),30,TRUE);
+        int fx=w-282;for(UINT id:{FIND_PREV,FIND_NEXT,FIND_CLOSE}){ShowWindow(find(id),find_open?SW_SHOW:SW_HIDE);MoveWindow(find(id),fx,105,86,30,TRUE);fx+=90;}
+        MoveWindow(body,12,top,std::max(0,w-side-30),bottom-top,TRUE);
+        MoveWindow(find(OUTLINE),w-side-12,top,side/2-2,30,TRUE);
+        MoveWindow(find(INDEX_PAGE),w-side/2-12,top,side/2,30,TRUE);
+        MoveWindow(links,w-side-12,top+34,side,bottom-top-34,TRUE);
         MoveWindow(status,12,bottom+4,std::max(0,w-24),24,TRUE);
     }
     void update_buttons(){
@@ -156,7 +163,13 @@ struct Lite {
         SetWindowTextW(body,content.c_str());SendMessageW(body,WM_SETFONT,reinterpret_cast<WPARAM>(source?mono:reading),TRUE);
         SetWindowTextW(find(SOURCE),source?L"Reader":L"Source");
         SendMessageW(links,LB_RESETCONTENT,0,0);destinations.clear();
-        for(const auto& link:page.doc.links){
+        SetWindowTextW(find(OUTLINE),outline?L"Show links":L"Outline");
+        if(outline){
+            for(const auto& item:page.doc.headings){
+                auto label=std::wstring((item.level-1)*2,L' ')+display(item.label);
+                SendMessageW(links,LB_ADDSTRING,0,reinterpret_cast<LPARAM>(label.c_str()));
+            }
+        }else for(const auto& link:page.doc.links){
             auto url=resolve(page.url,link.target);if(url.empty())continue;
             destinations.push_back(url);auto label=display(link.label)+L"  —  "+url;
             SendMessageW(links,LB_ADDSTRING,0,reinterpret_cast<LPARAM>(label.c_str()));
@@ -227,11 +240,26 @@ struct Lite {
         r.doc.truncated|=r.body.size()==R::body_limit;r.status=L"Local document — "+std::to_wstring(r.body.size())+L" bytes"+(r.doc.truncated?L" (limited)":L"");
         page=std::move(r);source=false;history.clear();pos=0;show();
     }
+    void find_text(bool backward){
+        if(!find_open){find_open=true;layout();SetFocus(find_input);return;}
+        auto needle=text(find_input);if(needle.empty())return;
+        auto content=text(body);DWORD a=0,b=0;
+        SendMessageW(body,EM_GETSEL,reinterpret_cast<WPARAM>(&a),reinterpret_cast<LPARAM>(&b));
+        auto hit=antariksa::find_wrap(content,needle,backward?a:b,backward);
+        if(hit==std::wstring::npos){say(L"No matching text.");return;}
+        SetFocus(body);SendMessageW(body,EM_SETSEL,hit,hit+needle.size());SendMessageW(body,EM_SCROLLCARET,0,0);
+        say(L"Match found (wrap enabled).");
+    }
     void command(UINT id){
+        if(id==FIND_OPEN){find_open=true;layout();SetFocus(find_input);SendMessageW(find_input,EM_SETSEL,0,-1);return;}
+        if(id==FIND_CLOSE){find_open=false;layout();SetFocus(body);return;}
+        if(id==FIND_NEXT||id==FIND_PREV){find_text(id==FIND_PREV);return;}
+        if(id==OUTLINE&&!pending){outline=!outline;if(outline)source=false;show();return;}
+        if(id==INDEX_PAGE&&!pending){if(!root.empty())start(wide(root+"/index"));else say(L"Local search is not ready.");return;}
         if(id==FOCUS){SetFocus(address);SendMessageW(address,EM_SETSEL,0,-1);return;}
-        if(id==SOURCE&&!pending){source=!source;show();return;}
+        if(id==SOURCE&&!pending){source=!source;if(source)outline=false;show();return;}
         if(id==INSPECT){
-            auto info=L"Engine: native C++ text renderer / WinHTTP\r\nURL: "+page.url+L"\r\nStatus: "+page.status+L"\r\nParsed links: "+std::to_wstring(destinations.size())+L"\r\nScripts: disabled (no JavaScript engine)\r\nCSS: not implemented";
+            auto info=L"Engine: native C++ text renderer / WinHTTP\r\nURL: "+page.url+L"\r\nStatus: "+page.status+L"\r\nParsed links: "+std::to_wstring(page.doc.links.size())+L"\r\nScripts: disabled (no JavaScript engine)\r\nCSS: not implemented";
             MessageBoxW(window,info.c_str(),L"Document inspector",MB_OK|MB_ICONINFORMATION);return;
         }
         if(pending)return;
@@ -241,7 +269,10 @@ struct Lite {
         else if(id==FORWARD&&pos+1<history.size()){++pos;start(history[pos],false);}
         else if(id==RELOAD&&!page.url.empty())start(page.url,false);
         else if(id==OPEN)file();
-        else if(id==LINKS){auto selected=SendMessageW(links,LB_GETCURSEL,0,0);if(selected>=0&&static_cast<size_t>(selected)<destinations.size())start(destinations[static_cast<size_t>(selected)]);}
+        else if(id==LINKS){auto selected=SendMessageW(links,LB_GETCURSEL,0,0);if(selected>=0&&outline&&static_cast<size_t>(selected)<page.doc.headings.size()){
+            const auto& item=page.doc.headings[static_cast<size_t>(selected)];auto at=lines(std::string_view(page.doc.text).substr(0,item.offset)).size();
+            SetFocus(body);SendMessageW(body,EM_SETSEL,at,at);SendMessageW(body,EM_SCROLLCARET,0,0);
+        }else if(selected>=0&&!outline&&static_cast<size_t>(selected)<destinations.size())start(destinations[static_cast<size_t>(selected)]);}
     }
     bool init(){
         ui=CreateFontW(-16,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,0,0,L"Segoe UI");
@@ -249,9 +280,11 @@ struct Lite {
         mono=CreateFontW(-16,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,0,0,L"Consolas");
         heading=control(L"STATIC",L"Antarikṣa Lite",SS_LEFTNOWORDWRAP,0);SendMessageW(heading,WM_SETFONT,reinterpret_cast<WPARAM>(reading),TRUE);
         mode=control(L"STATIC",L"Independent reader  •  Double-click a link to navigate  •  No scripts, images or CSS",SS_LEFTNOWORDWRAP,0);
-        for(auto item:std::initializer_list<std::pair<UINT,const wchar_t*>>{{BACK,L"Back"},{FORWARD,L"Forward"},{RELOAD,L"Reload"},{HOME,L"Search"},{GO,L"Go"},{OPEN,L"Open"},{SOURCE,L"Source"},{INSPECT,L"Info"}})button(item.first,item.second);
+        for(auto item:std::initializer_list<std::pair<UINT,const wchar_t*>>{{BACK,L"Back"},{FORWARD,L"Forward"},{RELOAD,L"Reload"},{HOME,L"Search"},{GO,L"Go"},{OPEN,L"Open"},{SOURCE,L"Source"},{INSPECT,L"Info"},{FIND_PREV,L"Previous"},{FIND_NEXT,L"Next"},{FIND_CLOSE,L"Close"},{OUTLINE,L"Outline"},{INDEX_PAGE,L"Index"}})button(item.first,item.second);
         address=control(L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL,ADDRESS,WS_EX_CLIENTEDGE);
         SendMessageW(address,EM_SETLIMITTEXT,4096,0);SendMessageW(address,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"Search Akṣaya or enter an address"));
+        find_input=control(L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL,0,WS_EX_CLIENTEDGE);
+        SendMessageW(find_input,EM_SETLIMITTEXT,256,0);SendMessageW(find_input,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"Find in document"));
         body=control(L"EDIT",L"Enter a web address, search Akṣaya, or open an HTML file. This lightweight reader does not run web scripts.",WS_TABSTOP|WS_VSCROLL|ES_MULTILINE|ES_AUTOVSCROLL|ES_READONLY,BODY,WS_EX_CLIENTEDGE);
         SendMessageW(body,WM_SETFONT,reinterpret_cast<WPARAM>(reading),TRUE);SendMessageW(body,EM_SETLIMITTEXT,R::body_limit*2,0);
         links=control(L"LISTBOX",L"",WS_TABSTOP|WS_VSCROLL|LBS_NOTIFY|LBS_NOINTEGRALHEIGHT,LINKS,WS_EX_CLIENTEDGE);
@@ -286,9 +319,11 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR cmd,int show){
     RegisterClassW(&wc);
     HWND h=CreateWindowExW(0,wc.lpszClassName,L"Antarikṣa Lite",WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,1120,760,nullptr,nullptr,instance,nullptr);
     if(!h){CoUninitialize();return 1;}
-    ACCEL keys[]={{FVIRTKEY|FCONTROL,'L',FOCUS},{FVIRTKEY|FCONTROL,'O',OPEN},{FVIRTKEY,VK_F5,RELOAD},{FVIRTKEY|FALT,VK_LEFT,BACK},{FVIRTKEY|FALT,VK_RIGHT,FORWARD}};
-    HACCEL acc=CreateAcceleratorTableW(keys,5);ShowWindow(h,show);MSG msg{};int code;
+    ACCEL keys[]={{FVIRTKEY|FCONTROL,'F',FIND_OPEN},{FVIRTKEY,VK_F3,FIND_NEXT},{FVIRTKEY|FSHIFT,VK_F3,FIND_PREV},{FVIRTKEY|FCONTROL,'L',FOCUS},{FVIRTKEY|FCONTROL,'O',OPEN},{FVIRTKEY,VK_F5,RELOAD},{FVIRTKEY|FALT,VK_LEFT,BACK},{FVIRTKEY|FALT,VK_RIGHT,FORWARD}};
+    HACCEL acc=CreateAcceleratorTableW(keys,static_cast<int>(sizeof(keys)/sizeof(keys[0])));ShowWindow(h,show);MSG msg{};int code;
     while((code=GetMessageW(&msg,nullptr,0,0))>0){
+        if(msg.message==WM_KEYDOWN&&msg.wParam==VK_RETURN&&msg.hwnd==app.find_input){app.command((GetKeyState(VK_SHIFT)&0x8000)?FIND_PREV:FIND_NEXT);continue;}
+        if(msg.message==WM_KEYDOWN&&msg.wParam==VK_ESCAPE&&app.find_open){app.command(FIND_CLOSE);continue;}
         if(msg.message==WM_KEYDOWN&&msg.wParam==VK_RETURN&&msg.hwnd==app.address){app.command(GO);continue;}
         if(msg.message==WM_KEYDOWN&&msg.wParam==VK_RETURN&&msg.hwnd==app.links){app.command(LINKS);continue;}
         if(!TranslateAcceleratorW(h,acc,&msg)){TranslateMessage(&msg);DispatchMessageW(&msg);}

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Antariksa VERSION 0.3.0 LANGUAGES CXX)
+project(Antariksa VERSION 0.4.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 enable_testing()
@@ -53,7 +53,7 @@ if(WIN32 AND ANTARIKSA_COMPAT)
     set_property(TARGET Antariksa PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
   endif()
   target_link_libraries(Antariksa PRIVATE "${WEBVIEW2_SDK}/build/native/x64/WebView2Loader.dll.lib"
-    ole32 oleaut32 user32 gdi32 comctl32 comdlg32 shell32 shlwapi version uuid)
+    ole32 oleaut32 user32 gdi32 comctl32 comdlg32 shell32 shlwapi version uuid psapi)
   add_custom_command(TARGET render-smoke POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
       "${WEBVIEW2_SDK}/build/native/x64/WebView2Loader.dll"

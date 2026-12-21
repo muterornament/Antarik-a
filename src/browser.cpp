@@ -4,6 +4,7 @@
 #include <shlobj.h>
 #include <shellapi.h>
 #include <shlwapi.h>
+#include <psapi.h>
 #include <wrl.h>
 #include <WebView2.h>
 #include <filesystem>
@@ -26,7 +27,7 @@ enum : UINT { ID_BACK=101,ID_FORWARD,ID_RELOAD,ID_HOME,ID_GO,ID_NEW,ID_CLOSE,ID_
               ID_BOOKMARK,ID_BOOKMARK_CLEAR,ID_HISTORY_TOGGLE,ID_HISTORY_CLEAR,ID_RESTORE_TOGGLE,ID_REOPEN,
               ID_UNLOAD,ID_ZOOM_IN,ID_ZOOM_OUT,ID_ZOOM_RESET,ID_DOWNLOADS,ID_CLEAR_DATA,
               ID_PROFILE_ULTRA,ID_PROFILE_LOW,ID_PROFILE_BALANCED,ID_CRAWL_12,ID_CRAWL_50,ID_CRAWL_100,
-              ID_SEARCH_RESTART,ID_SEARCH_STATUS,ID_CRAWL_CANCEL,ID_ABOUT,ID_CONSOLE,ID_EXECUTE,ID_CONSOLE_CLEAR,ID_DOM,ID_SOURCE,ID_CONSOLE_HIDE,ID_LITE,ID_NETWORK,ID_TIMER=201,
+              ID_SEARCH_RESTART,ID_SEARCH_STATUS,ID_CRAWL_CANCEL,ID_ABOUT,ID_CONSOLE,ID_EXECUTE,ID_CONSOLE_CLEAR,ID_DOM,ID_SOURCE,ID_CONSOLE_HIDE,ID_LITE,ID_NETWORK,ID_FIND_OPEN,ID_FIND_NEXT,ID_FIND_PREV,ID_FIND_CLOSE,ID_RESOURCE_INFO,ID_DASHBOARD,ID_PLACES,ID_SHOPPING,ID_IMPORT_PAGES,ID_IMPORT_LISTINGS,ID_TIMER=201,
               ID_BOOKMARK_BASE=1000,ID_HISTORY_BASE=1200,ID_RECENT_BASE=1500 };
 constexpr size_t MAX_TABS=12;
 struct Tab {
@@ -41,9 +42,9 @@ struct Tab {
 };
 struct App {
     HWND window=nullptr,edit=nullptr,tabs_control=nullptr,status=nullptr;
-    HWND console_title=nullptr,console_log=nullptr,console_input=nullptr;
+    HWND console_title=nullptr,console_log=nullptr,console_input=nullptr,find_input=nullptr;
     HFONT ui_font=nullptr,mono_font=nullptr;
-    bool console_visible=false,console_dirty=false;
+    bool console_visible=false,console_dirty=false,find_open=false,importing=false;
     HINSTANCE instance=nullptr;
     std::vector<std::pair<UINT,HWND>> buttons;
     std::vector<std::shared_ptr<Tab>> tabs;
@@ -114,6 +115,49 @@ struct App {
                 }).Get());
         if(FAILED(hr))log(t,L"Could not dispatch evaluation.");
     }
+    void toggle_find(bool visible){
+        find_open=visible;layout();
+        if(visible){SetFocus(find_input);SendMessageW(find_input,EM_SETSEL,0,-1);}
+        else if(auto t=current();t&&t->controller)t->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+    }
+    void find_text(bool backward){
+        if(!find_open){toggle_find(true);return;}
+        auto t=current();auto needle=text(find_input);
+        if(!t||!t->view||t->loading||needle.empty()||needle.size()>256)return;
+        auto script=L"typeof window.find==='function' && window.find("+antariksa::json_string(needle)+L",false,"+(backward?L"true":L"false")+L",true,false,true,false)";
+        auto gen=t->generation;
+        auto hr=t->view->ExecuteScript(script.c_str(),Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+            [this,weak=std::weak_ptr<Tab>(t),gen](HRESULT result,LPCWSTR json)->HRESULT{
+                auto tab=weak.lock();if(closed||!tab||tab->closed||tab!=current()||tab->generation!=gen||!find_open)return S_OK;
+                message(SUCCEEDED(result)&&json&&std::wstring_view(json)==L"true"?L"Match found (wrap enabled).":L"No match or find unavailable on this page.");return S_OK;
+            }).Get());
+        if(FAILED(hr))message(L"Find unavailable.");
+    }
+    void resource_info(){
+        auto describe=[](HANDLE process)->std::wstring{
+            PROCESS_MEMORY_COUNTERS_EX counters{};counters.cb=sizeof(counters);
+            if(!process||!GetProcessMemoryInfo(process,reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters),sizeof(counters)))return L"unavailable";
+            return std::to_wstring(counters.WorkingSetSize/1024)+L" KiB working set; "+std::to_wstring(counters.PrivateUsage/1024)+L" KiB private commit";
+        };
+        auto info=L"Browser host: "+describe(GetCurrentProcess())+L"\nLocal Akṣaya: "+describe(search_process.value)+L"\nIndexing worker: "+describe(crawl_process.value)+L"\nTabs: "+std::to_wstring(tabs.size())+L"\nSearch profile: "+wide(state.memory)+L"\n\nWebView2 renderer/GPU/network child processes are not included. These are snapshots, not total browser RAM.";
+        MessageBoxW(window,info.c_str(),L"Resource information",MB_OK|MB_ICONINFORMATION);
+    }
+    void search_view(const char* path){
+        if(root.empty())message(L"Start Akṣaya first.");else navigate(current(),wide(root+path));
+    }
+    void import_feed(bool listings){
+        if(crawl_process){message(L"An indexing task is already running.");return;}
+        if(root.empty()){message(L"Start Akṣaya first.");return;}
+        wchar_t path[32768]={};OPENFILENAMEW f{};f.lStructSize=sizeof(f);f.hwndOwner=window;f.lpstrFile=path;f.nMaxFile=32768;
+        f.lpstrFilter=L"JSON Lines feeds\0*.jsonl\0All files\0*.*\0";f.Flags=OFN_FILEMUSTEXIST|OFN_NOCHANGEDIR;
+        if(!GetOpenFileNameW(&f))return;
+        if(MessageBoxW(window,L"Import this trusted local data feed into the Akṣaya index? Imported sources and content are operator-provided, not verified.",L"Import JSONL",MB_OKCANCEL|MB_ICONQUESTION)!=IDOK)return;
+        crawl_output.clear();crawl_pipe.reset();
+        if(!launch({L"--db",db.wstring(),L"--memory",wide(state.memory),listings?L"import-listings":L"import-pages",path},crawl_process,&crawl_pipe,true)){
+            message(L"Could not launch import worker.");return;
+        }
+        importing=true;message(L"Importing feed in the background.");
+    }
     void layout(){
         if(!edit)return;RECT r{};GetClientRect(window,&r);int w=r.right,h=r.bottom,x=10;
         MoveWindow(tabs_control,10,7,std::max(0,w-154),33,TRUE);
@@ -123,7 +167,11 @@ struct App {
         int aw=std::max(100,w-x-338);MoveWindow(edit,x,48,aw,32,TRUE);x+=aw+5;
         for(UINT id:{ID_GO,ID_BOOKMARK,ID_CONSOLE,ID_INDEX,ID_OPEN}){MoveWindow(find(id),x,48,62,32,TRUE);x+=65;}
         MoveWindow(status,10,std::max(88,h-25),std::max(0,w-20),22,TRUE);
-        int bottom=std::max(87,h-29),panel=console_visible?std::min(265,std::max(120,(bottom-87)/2)):0;
+        int content_top=find_open?123:87;
+        if(find_input){ShowWindow(find_input,find_open?SW_SHOW:SW_HIDE);MoveWindow(find_input,10,86,std::max(100,w-288),30,TRUE);}
+        int fx=w-270;
+        for(UINT id:{ID_FIND_PREV,ID_FIND_NEXT,ID_FIND_CLOSE}){auto b=find(id);if(b){ShowWindow(b,find_open?SW_SHOW:SW_HIDE);MoveWindow(b,fx,86,84,30,TRUE);fx+=87;}}
+        int bottom=std::max(content_top+40,h-29),panel=console_visible?std::min(265,std::max(120,(bottom-content_top)/2)):0;
         int top=bottom-panel;
         if(console_visible){
             MoveWindow(console_title,10,top+3,std::max(0,w-446),27,TRUE);
@@ -134,7 +182,7 @@ struct App {
         }
         for(HWND control:{console_title,console_log,console_input})if(control)ShowWindow(control,console_visible?SW_SHOW:SW_HIDE);
         for(auto [id,control]:buttons)if(panel_button(id))ShowWindow(control,console_visible?SW_SHOW:SW_HIDE);
-        RECT bounds{0,87,w,top};
+        RECT bounds{0,content_top,w,top};
         for(size_t i=0;i<tabs.size();++i)if(tabs[i]->controller){
             tabs[i]->controller->put_Bounds(bounds);
             tabs[i]->controller->put_IsVisible(i==active?TRUE:FALSE);
@@ -217,14 +265,16 @@ struct App {
         AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(privacy_menu),L"&Privacy");
         add_menu(view,ID_ZOOM_IN,L"Zoom in	Ctrl++");add_menu(view,ID_ZOOM_OUT,L"Zoom out	Ctrl+-");
         add_menu(view,ID_ZOOM_RESET,L"Reset zoom	Ctrl+0");separator(view);
-        add_menu(view,ID_DEV,L"Developer tools	F12");add_menu(view,ID_DOWNLOADS,L"Downloads	Ctrl+J");
+        add_menu(view,ID_FIND_OPEN,L"Find in page\tCtrl+F");add_menu(view,ID_RESOURCE_INFO,L"Resource information");add_menu(view,ID_DEV,L"Developer tools	F12");add_menu(view,ID_DOWNLOADS,L"Downloads	Ctrl+J");
         add_menu(view,ID_OPEN,L"Open local file	Ctrl+O");add_menu(view,ID_ABOUT,L"About Antarikṣa");
         add_menu(search_menu,ID_SEARCH_STATUS,L"Search engine status");add_menu(search_menu,ID_SEARCH_RESTART,L"Restart local search");
         separator(search_menu);add_menu(search_menu,ID_PROFILE_ULTRA,L"Ultra memory profile");
         add_menu(search_menu,ID_PROFILE_LOW,L"Low memory profile");add_menu(search_menu,ID_PROFILE_BALANCED,L"Balanced memory profile");
+        separator(search_menu);add_menu(search_menu,ID_DASHBOARD,L"Index dashboard");add_menu(search_menu,ID_PLACES,L"Places search");add_menu(search_menu,ID_SHOPPING,L"Shopping search");
+        add_menu(search_menu,ID_IMPORT_PAGES,L"Import document JSONL...");add_menu(search_menu,ID_IMPORT_LISTINGS,L"Import listing JSONL...");
         separator(search_menu);add_menu(search_menu,ID_INDEX,L"Index current website");
         add_menu(search_menu,ID_CRAWL_12,L"Crawl budget: 12 pages");add_menu(search_menu,ID_CRAWL_50,L"Crawl budget: 50 pages");
-        add_menu(search_menu,ID_CRAWL_100,L"Crawl budget: 100 pages");add_menu(search_menu,ID_CRAWL_CANCEL,L"Cancel active crawl");
+        add_menu(search_menu,ID_CRAWL_100,L"Crawl budget: 100 pages");add_menu(search_menu,ID_CRAWL_CANCEL,L"Cancel active indexing task");
         add_menu(privacy_menu,ID_HISTORY_TOGGLE,L"Save local history (opt-in)");
         add_menu(privacy_menu,ID_RESTORE_TOGGLE,L"Restore tabs at startup (opt-in)");separator(privacy_menu);
         add_menu(privacy_menu,ID_HISTORY_CLEAR,L"Clear local history");add_menu(privacy_menu,ID_CLEAR_DATA,L"Clear WebView2 browsing data...");
@@ -336,7 +386,7 @@ struct App {
         }else message(L"Starting local Akṣaya search ("+wide(state.memory)+L")…");
     }
     void index_site(){
-        if(crawl_process){message(L"A crawl is already running.");return;}
+        if(crawl_process){message(L"An indexing task is already running.");return;}
         if(root.empty()){message(L"Start Akṣaya first.");return;}
         auto t=current();auto url=t?t->location:std::wstring{};
         auto u=utf8(url);
@@ -346,10 +396,10 @@ struct App {
         crawl_output.clear();crawl_pipe.reset();
         if(!launch({L"--db",db.wstring(),L"--memory",wide(state.memory),L"crawl",url,L"--max-pages",std::to_wstring(state.crawl_pages),L"--delay-ms",L"1000"},crawl_process,&crawl_pipe,true)){
             message(L"Could not launch crawler.");return;
-        }message(L"Indexing site in the background; search remains available.");
+        }importing=false;message(L"Indexing site in the background; search remains available.");
     }
     void restart_search(){
-        if(crawl_process){message(L"Finish or cancel the active crawl before restarting search.");return;}
+        if(crawl_process){message(L"Finish or cancel the active indexing task before restarting search.");return;}
         auto old=root;
         if(search_process){
             TerminateProcess(search_process.value,0);
@@ -364,13 +414,13 @@ struct App {
     }
     void select_profile(const char* profile){
         if(state.memory==profile)return;
-        if(crawl_process){message(L"Finish or cancel the active crawl before changing the profile.");return;}
+        if(crawl_process){message(L"Finish or cancel the active indexing task before changing the profile.");return;}
         state.memory=profile;changed();restart_search();
     }
     void cancel_crawl(){
-        if(!crawl_process){message(L"No active crawl.");return;}
-        if(MessageBoxW(window,L"Cancel the crawl? Completed records remain indexed.",L"Cancel crawl",MB_OKCANCEL|MB_ICONQUESTION)!=IDOK)return;
-        if(TerminateProcess(crawl_process.value,1))message(L"Crawl cancellation requested.");
+        if(!crawl_process){message(L"No active indexing task.");return;}
+        if(MessageBoxW(window,L"Cancel the indexing task? Committed records remain indexed.",L"Cancel indexing task",MB_OKCANCEL|MB_ICONQUESTION)!=IDOK)return;
+        if(TerminateProcess(crawl_process.value,1))message(L"Indexing cancellation requested.");
     }
     static void drain(Handle& pipe,std::string& target,size_t cap){
         if(!pipe)return;
@@ -402,7 +452,8 @@ struct App {
         drain(crawl_pipe,crawl_output,16384);
         if(crawl_process&&WaitForSingleObject(crawl_process.value,0)==WAIT_OBJECT_0){
             drain(crawl_pipe,crawl_output,16384);DWORD code=1;GetExitCodeProcess(crawl_process.value,&code);crawl_process.reset();crawl_pipe.reset();
-            if(code==0){
+            if(importing){message(code==0?L"Import completed; open the index dashboard.":L"Import failed or was cancelled.");importing=false;}
+            else if(code==0){
                 auto at=crawl_output.rfind("CrawlStats");
                 message(at==std::string::npos?L"Crawl finished; search the index.":wide(crawl_output.substr(at,380)));
             }else message(L"Crawl failed or was cancelled; completed index records are retained.");
@@ -411,7 +462,7 @@ struct App {
     void search_status(){
         std::wstring status_text=L"Profile: "+wide(state.memory)+L"\nCrawl budget: "+std::to_wstring(state.crawl_pages)+L" pages\n";
         status_text+=root.empty()?L"Local engine is not ready.":L"Local engine: "+wide(root);
-        status_text+=crawl_process?L"\nCrawler: running":L"\nCrawler: idle";
+        status_text+=crawl_process?L"\nIndexing worker: running":L"\nIndexing worker: idle";
         MessageBoxW(window,status_text.c_str(),L"Akṣaya search status",MB_OK|MB_ICONINFORMATION);
     }
     void open_file(){
@@ -489,7 +540,7 @@ struct App {
                     [this](ICoreWebView2Controller*,ICoreWebView2AcceleratorKeyPressedEventArgs* a)->HRESULT{
                         COREWEBVIEW2_KEY_EVENT_KIND kind{};a->get_KeyEventKind(&kind);if(kind!=COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN&&kind!=COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN)return S_OK;
                         UINT key=0;a->get_VirtualKey(&key);UINT id=0;const bool ctrl=(GetKeyState(VK_CONTROL)&0x8000)!=0,alt=(GetKeyState(VK_MENU)&0x8000)!=0;
-                        if(key==VK_F12)id=ID_DEV;else if(ctrl&&key=='L')id=ID_FOCUS;else if(ctrl&&key=='T')id=(GetKeyState(VK_SHIFT)&0x8000)?ID_REOPEN:ID_NEW;
+                        if(ctrl&&key=='F')id=ID_FIND_OPEN;else if(key==VK_F3)id=(GetKeyState(VK_SHIFT)&0x8000)?ID_FIND_PREV:ID_FIND_NEXT;else if(key==VK_ESCAPE&&find_open)id=ID_FIND_CLOSE;else if(key==VK_F12)id=ID_DEV;else if(ctrl&&key=='L')id=ID_FOCUS;else if(ctrl&&key=='T')id=(GetKeyState(VK_SHIFT)&0x8000)?ID_REOPEN:ID_NEW;
                         else if(ctrl&&key=='W')id=ID_CLOSE;else if(ctrl&&key=='D')id=ID_BOOKMARK;
                         else if(ctrl&&key=='J')id=(GetKeyState(VK_SHIFT)&0x8000)?ID_CONSOLE:ID_DOWNLOADS;else if(ctrl&&key=='I'&&(GetKeyState(VK_SHIFT)&0x8000))id=ID_DEV;else if(ctrl&&key=='0')id=ID_ZOOM_RESET;
                         else if(ctrl&&(key==VK_OEM_PLUS||key==VK_ADD))id=ID_ZOOM_IN;
@@ -529,7 +580,7 @@ struct App {
             case ID_BACK:if(view)view->GoBack();break;
             case ID_FORWARD:if(view)view->GoForward();break;
             case ID_RELOAD:if(view)view->Reload();break;
-            case ID_STOP:if(view)view->Stop();break;
+            case ID_STOP:if(find_open)toggle_find(false);else if(view)view->Stop();break;
             case ID_HOME:if(root.empty())message(L"Akṣaya search not ready.");else navigate(t,home());break;
             case ID_GO:go();break;
             case ID_NEW:new_tab();break;
@@ -543,6 +594,14 @@ struct App {
             case ID_SOURCE:evaluate(L"document.documentElement.outerHTML.slice(0,3500)");break;
             case ID_NETWORK:evaluate(L"performance.getEntriesByType('resource').slice(-12).map(x=>({url:x.name,type:x.initiatorType,ms:Math.round(x.duration)}))");break;
             case ID_LITE:{auto path=dir/L"AntariksaLite.exe";if(reinterpret_cast<INT_PTR>(ShellExecuteW(window,L"open",path.c_str(),nullptr,dir.c_str(),SW_SHOWNORMAL))<=32)message(L"Independent Lite reader not found in package.");break;}
+            case ID_FIND_OPEN:toggle_find(true);break;
+            case ID_FIND_CLOSE:toggle_find(false);break;
+            case ID_FIND_PREV:case ID_FIND_NEXT:find_text(id==ID_FIND_PREV);break;
+            case ID_RESOURCE_INFO:resource_info();break;
+            case ID_DASHBOARD:search_view("/index");break;
+            case ID_PLACES:search_view("/places");break;
+            case ID_SHOPPING:search_view("/shopping");break;
+            case ID_IMPORT_PAGES:case ID_IMPORT_LISTINGS:import_feed(id==ID_IMPORT_LISTINGS);break;
             case ID_INDEX:index_site();break;
             case ID_OPEN:open_file();break;
             case ID_FOCUS:refresh();SetWindowTextW(edit,t?(t->location.empty()?t->pending:t->location).c_str():L"");SetFocus(edit);SendMessageW(edit,EM_SETSEL,0,-1);break;
@@ -559,7 +618,7 @@ struct App {
             case ID_PROFILE_ULTRA:select_profile("ultra");break;case ID_PROFILE_LOW:select_profile("low");break;case ID_PROFILE_BALANCED:select_profile("balanced");break;
             case ID_CRAWL_12:state.crawl_pages=12;changed();break;case ID_CRAWL_50:state.crawl_pages=50;changed();break;case ID_CRAWL_100:state.crawl_pages=100;changed();break;
             case ID_SEARCH_RESTART:restart_search();break;case ID_SEARCH_STATUS:search_status();break;case ID_CRAWL_CANCEL:cancel_crawl();break;
-            case ID_ABOUT:MessageBoxW(window,L"Antarikṣa v0.3.0 preview\nNative C++ browser with WebView2 and local Akṣaya Search.\nExperimental; not a security-audited daily browser.",L"About",MB_OK|MB_ICONINFORMATION);break;
+            case ID_ABOUT:MessageBoxW(window,L"Antarikṣa v0.4.0 preview\nNative C++ browser with WebView2 and local Akṣaya Search.\nExperimental; not a security-audited daily browser.",L"About",MB_OK|MB_ICONINFORMATION);break;
         }
     }
     bool initialize(){
@@ -573,7 +632,7 @@ struct App {
         if(!job||!SetInformationJobObject(job.value,JobObjectExtendedLimitInformation,&limits,sizeof(limits)))return false;
         ui_font=CreateFontW(-16,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,0,0,L"Segoe UI");
         mono_font=CreateFontW(-15,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,0,0,L"Consolas");
-        for(auto [id,name]:std::initializer_list<std::pair<UINT,const wchar_t*>>{{ID_BACK,L"Back"},{ID_FORWARD,L"Forward"},{ID_RELOAD,L"Reload"},{ID_HOME,L"Home"},{ID_GO,L"Go"},{ID_NEW,L"+ Tab"},{ID_CLOSE,L"Close"},{ID_CONSOLE,L"Console"},{ID_INDEX,L"Index"},{ID_OPEN,L"Open"},{ID_BOOKMARK,L"Save"},{ID_EXECUTE,L"Run JS"},{ID_DOM,L"DOM"},{ID_SOURCE,L"Source"},{ID_NETWORK,L"Resources"},{ID_CONSOLE_CLEAR,L"Clear"},{ID_CONSOLE_HIDE,L"Hide"}})font(button(id,name));
+        for(auto [id,name]:std::initializer_list<std::pair<UINT,const wchar_t*>>{{ID_BACK,L"Back"},{ID_FORWARD,L"Forward"},{ID_RELOAD,L"Reload"},{ID_HOME,L"Home"},{ID_GO,L"Go"},{ID_NEW,L"+ Tab"},{ID_CLOSE,L"Close"},{ID_CONSOLE,L"Console"},{ID_INDEX,L"Index"},{ID_OPEN,L"Open"},{ID_BOOKMARK,L"Save"},{ID_EXECUTE,L"Run JS"},{ID_DOM,L"DOM"},{ID_SOURCE,L"Source"},{ID_NETWORK,L"Resources"},{ID_CONSOLE_CLEAR,L"Clear"},{ID_CONSOLE_HIDE,L"Hide"},{ID_FIND_PREV,L"Previous"},{ID_FIND_NEXT,L"Next"},{ID_FIND_CLOSE,L"Close"}})font(button(id,name));
         edit=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|ES_AUTOHSCROLL,0,0,0,0,window,reinterpret_cast<HMENU>(ID_ADDRESS),instance,nullptr);font(edit);
         SendMessageW(edit,EM_SETLIMITTEXT,4096,0);
         SendMessageW(edit,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"Search Akṣaya or enter an address"));
@@ -591,6 +650,12 @@ struct App {
         SendMessageW(console_input,EM_SETLIMITTEXT,4096,0);SendMessageW(console_input,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"JavaScript expression in active page"));
         SetWindowSubclass(console_input,[](HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR ref)->LRESULT{
             if(m==WM_KEYDOWN&&w==VK_RETURN){PostMessageW(reinterpret_cast<App*>(ref)->window,WM_COMMAND,ID_EXECUTE,0);return 0;}
+            if(m==WM_CHAR&&w==VK_RETURN)return 0;return DefSubclassProc(h,m,w,l);
+        },1,reinterpret_cast<DWORD_PTR>(this));
+        find_input=panel_control(L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL,WS_EX_CLIENTEDGE);
+        SendMessageW(find_input,EM_SETLIMITTEXT,256,0);SendMessageW(find_input,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"Find in page"));
+        SetWindowSubclass(find_input,[](HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR ref)->LRESULT{
+            if(m==WM_KEYDOWN&&w==VK_RETURN){PostMessageW(reinterpret_cast<App*>(ref)->window,WM_COMMAND,(GetKeyState(VK_SHIFT)&0x8000)?ID_FIND_PREV:ID_FIND_NEXT,0);return 0;}
             if(m==WM_CHAR&&w==VK_RETURN)return 0;return DefSubclassProc(h,m,w,l);
         },1,reinterpret_cast<DWORD_PTR>(this));
         build_menus();
@@ -640,7 +705,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR cmd,int show){
     RegisterClassW(&wc);HWND h=CreateWindowExW(0,wc.lpszClassName,L"Antarikṣa",WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT,CW_USEDEFAULT,1200,820,nullptr,nullptr,instance,nullptr);
     if(!h){CoUninitialize();return 1;}
-    ACCEL keys[]={{FVIRTKEY|FCONTROL,'L',ID_FOCUS},{FVIRTKEY|FCONTROL,'T',ID_NEW},{FVIRTKEY|FCONTROL,'W',ID_CLOSE},
+    ACCEL keys[]={{FVIRTKEY|FCONTROL,'F',ID_FIND_OPEN},{FVIRTKEY,VK_F3,ID_FIND_NEXT},{FVIRTKEY|FSHIFT,VK_F3,ID_FIND_PREV},{FVIRTKEY|FCONTROL,'L',ID_FOCUS},{FVIRTKEY|FCONTROL,'T',ID_NEW},{FVIRTKEY|FCONTROL,'W',ID_CLOSE},
         {FVIRTKEY|FCONTROL,'R',ID_RELOAD},{FVIRTKEY|FCONTROL,'O',ID_OPEN},{FVIRTKEY|FCONTROL,'D',ID_BOOKMARK},
         {FVIRTKEY|FCONTROL,'J',ID_DOWNLOADS},{FVIRTKEY|FCONTROL|FSHIFT,'J',ID_CONSOLE},{FVIRTKEY|FCONTROL|FSHIFT,'I',ID_DEV},{FVIRTKEY|FCONTROL|FSHIFT,'T',ID_REOPEN},{FVIRTKEY|FCONTROL,'0',ID_ZOOM_RESET},
         {FVIRTKEY|FCONTROL,VK_OEM_PLUS,ID_ZOOM_IN},{FVIRTKEY|FCONTROL,VK_OEM_MINUS,ID_ZOOM_OUT},{FVIRTKEY,VK_F12,ID_DEV},{FVIRTKEY,VK_F5,ID_RELOAD},

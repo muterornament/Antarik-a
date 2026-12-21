@@ -2,7 +2,7 @@
 
 **An independent browser shell for the Akṣaya ecosystem.**
 
-Antarikṣa is an original native C++17 Windows browser prototype (v0.3.0). The compatibility browser uses the installed Microsoft Evergreen WebView2 Runtime (Chromium-based) to render real websites. The separate **Antarikṣa Lite** executable is a first-party C++ document reader with its own HTML subset parser, native rendering and OS networking; it runs without WebView2 or Chromium. Akṣaya is the default search engine, running locally as a separate Rust/C/C++ child process on an OS-assigned loopback port.
+Antarikṣa is an original native C++17 Windows browser prototype (v0.4.0). The compatibility browser uses the installed Microsoft Evergreen WebView2 Runtime (Chromium-based) to render real websites. The separate **Antarikṣa Lite** executable is a first-party C++ document reader with its own HTML subset parser, native rendering and OS networking; it runs without WebView2 or Chromium. Akṣaya is the default search engine, running locally as a separate Rust/C/C++ child process on an OS-assigned loopback port.
 
 ## Two browser modes
 
@@ -19,7 +19,7 @@ The full archive contains both browsers. The Lite-only archive omits WebView2 an
 
 ## Download and test
 
-[Windows x64 preview release](https://github.com/muterornament/Antarik-a/releases/tag/v0.3.0-preview) · [Builds and artifacts](https://github.com/muterornament/Antarik-a/actions/workflows/build.yml)
+[Windows x64 preview release](https://github.com/muterornament/Antarik-a/releases/tag/v0.4.0-preview) · [Builds and artifacts](https://github.com/muterornament/Antarik-a/actions/workflows/build.yml)
 
 1. Download the Windows x64 ZIP and optionally verify its SHA-256 against `SHA256SUMS.txt`.
 2. Extract **all** files into the same folder, not just the EXE.
@@ -32,6 +32,13 @@ The full archive contains both browsers. The Lite-only archive omits WebView2 an
 
 The starter database contains eight explicitly labeled, original project/documentation summaries, not an internet-sized corpus or a live search feed. No third-party search provider fallback is configured. Browser and search data live under `%LOCALAPPDATA%\Antariksa`. On first launch, the starter database is copied only when no existing index is present.
 
+## New in v0.4.0
+
+- **Find in page:** Ctrl+F opens a compact search row. Previous/Next and F3/Shift+F3 wrap in the active document. Full mode uses the renderer's nonstandard `window.find`; pages that override or lack it may not support this feature. Lite performs bounded literal search (ASCII case-insensitive, other characters exact) over displayed text or source.
+- **Lite document outline:** switch between links and up to 64 parsed headings, then double-click a heading to jump to its text. The **Index** button opens the local index dashboard; the reader still does not execute forms or scripts.
+- **Akṣaya menu:** access the index dashboard, Places and Shopping pages and import trusted local document/listing JSONL files in a bounded child process. The sample feeds included with the package are not automatically imported. Places require manually entered coordinates; prices are imported, not live.
+- **View → Resource information:** measures host, Akṣaya and active indexing worker working sets and private commit. WebView2's separate renderer/GPU/network processes are excluded, so this is not total browser memory.
+
 ## Features
 
 - Redesigned original native Win32 controls, top tab strip, separate navigation row, compact bookmark/search/console buttons, system high-contrast fallback and docked developer panel; maximum 12 tabs to avoid unlimited renderer creation.
@@ -39,7 +46,7 @@ The starter database contains eight explicitly labeled, original project/documen
 - Actual HTML5, CSS and JavaScript rendering, SVG, cookies, local storage, and other WebView2-supported web APIs.
 - Local HTML file opening, built-in context menu, WebView2 download handling, full developer tools and user-initiated popup tabs.
 - Docked JavaScript console with bounded per-tab logs, explicit execution in the active page via DevTools Protocol, JSON results/errors, DOM summary, live DOM source preview and recent resource timings. Console capture is active only when the dock is open on the selected tab. The full DevTools window remains available for CSS editing, breakpoints and detailed live network traces. Results and snippets are truncated, never saved to disk by the application. Do not paste untrusted scripts into the console.
-- Embedded Akṣaya Search v0.4.0 server and explicit user-controlled bounded site indexing.
+- Embedded Akṣaya Search v0.6.0 server and explicit user-controlled bounded site indexing.
 - Native bookmarks (up to 100), opt-in local history (up to 200 URLs), recently closed tabs, and opt-in lazy session restoration. Background tabs can be unloaded manually, then reloaded on selection.
 - Native zoom, WebView2 downloads dialog, clear browsing data, and stable browser menus.
 - Configurable Akṣaya memory profiles, crawl limits, search restart/status, crawl cancellation and crawl statistics.
@@ -50,6 +57,7 @@ The starter database contains eight explicitly labeled, original project/documen
 | Shortcut | Action |
 |---|---|
 | Ctrl+L | Focus address bar |
+| Ctrl+F / F3 / Shift+F3 | Find / next / previous (both editions) |
 | Ctrl+T / Ctrl+W | New / close tab |
 | Ctrl+R or F5 | Reload |
 | Alt+Left / Alt+Right | Back / forward |
@@ -71,7 +79,7 @@ The starter database contains eight explicitly labeled, original project/documen
 
 ## Build
 
-Windows x64, Visual Studio Build Tools with C++, CMake, NuGet and stable Rust are required. The Actions workflow builds from the pinned Akṣaya commit `b67dde7f1049887d5580c9a0f772743456063556`; see [the Akṣaya repository](https://github.com/muterornament/Ak-aya/tree/akshaya-search).
+Windows x64, Visual Studio Build Tools with C++, CMake, NuGet and stable Rust are required. The Actions workflow builds from the pinned Akṣaya commit `93b5e2472323526cb3c9f4f63f4570f5577faade`; see [the Akṣaya repository](https://github.com/muterornament/Ak-aya/tree/akshaya-search).
 
 ```powershell
 nuget install Microsoft.Web.WebView2 -Version 1.0.2903.40 -OutputDirectory sdk
@@ -88,7 +96,7 @@ cmake --build lite-build --config Release
 ctest --test-dir lite-build -C Release --output-on-failure
 ```
 
-The independent reader is bounded to one network worker and one displayed document, a 512 KiB response body, a 128 KiB extracted-text limit, 160 links and 64 in-memory history entries. It disables WinHTTP cookies, ambient authentication and automatic redirects; HTTP redirects are shown as links, with HTTPS-to-HTTP downgrade links blocked. It does not send subresource requests, execute scripts or offer site login/forms. It supports UTF-8 text, not full encoding sniffing. This is not a security-audited sandbox; limits are application buffers rather than a guaranteed process-wide memory ceiling.
+The independent reader is bounded to one network worker and one displayed document, a 512 KiB response body, a 128 KiB extracted-text limit, 160 links, 64 outline headings and 64 in-memory history entries. It disables WinHTTP cookies, ambient authentication and automatic redirects; HTTP redirects are shown as links, with HTTPS-to-HTTP downgrade links blocked. It does not send subresource requests, execute scripts or offer site login/forms. It supports UTF-8 text, not full encoding sniffing. This is not a security-audited sandbox; limits are application buffers rather than a guaranteed process-wide memory ceiling.
 
 For a complete package, the workflow also checks out and builds the search engine, generates the starter database using `tools/starter.rs`, checks its local API, stages files and publishes a preview release. The workflow also builds a native WebView2 rendering smoke test (HTML, CSS Grid, JavaScript-driven DOM mutation and SVG); it runs when the runtime is available. On Linux, the portable reader, console-serialization, navigation and state tests can be compiled using `c++ -std=c++17 -Isrc tests/navigation.cpp -o navigation-tests`; the Win32 GUI is currently Windows-only. Build state tests with `c++ -std=c++17 -Isrc tests/state.cpp -o state-tests`.
 

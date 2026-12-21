@@ -6,9 +6,10 @@
 #include <vector>
 
 namespace antariksa::reader {
-constexpr size_t body_limit=512*1024, text_limit=128*1024, link_limit=160;
+constexpr size_t body_limit=512*1024, text_limit=128*1024, link_limit=160, heading_limit=64;
 struct Link { std::string target,label; };
-struct Document { std::string title,text; std::vector<Link> links; bool truncated=false; };
+struct Heading { unsigned level; size_t offset; std::string label; };
+struct Document { std::string title,text; std::vector<Link> links; std::vector<Heading> headings; bool truncated=false; };
 inline std::string lower(std::string_view s){
     std::string r(s);for(char& c:r)c=static_cast<char>(std::tolower(static_cast<unsigned char>(c)));return r;
 }
@@ -70,7 +71,17 @@ inline bool block(std::string_view s){
 inline Document parse(std::string_view html){
     Document d;if(html.size()>body_limit){html=html.substr(0,body_limit);d.truncated=true;}
     const auto lc=lower(html);std::string raw;bool title=false,head=false;
-    size_t active=link_limit;
+    size_t active=link_limit, heading_start=0;unsigned heading_level=0;
+    auto finish_heading=[&](){
+        if(heading_level&&d.headings.size()<heading_limit&&heading_start<d.text.size()){
+            auto end=std::min(d.text.size(),heading_start+160);
+            while(end<d.text.size()&&end>heading_start&&(static_cast<unsigned char>(d.text[end])&0xc0)==0x80)--end;
+            auto label=d.text.substr(heading_start,end-heading_start);
+            while(!label.empty()&&space(label.back()))label.pop_back();
+            if(!label.empty())d.headings.push_back({heading_level,heading_start,std::move(label)});
+        }
+        heading_level=0;
+    };
     for(size_t i=0;i<html.size();){
         if(d.text.size()>=text_limit){d.truncated=true;break;}
         if(!raw.empty()){
@@ -99,7 +110,10 @@ inline Document parse(std::string_view html){
         if(name=="title"){title=!closing;continue;}
         if(!closing&&(name=="script"||name=="style"||name=="template"||name=="noscript"||name=="iframe"||name=="object"||name=="svg")){raw=name;continue;}
         if(head||title)continue;
+        const bool is_heading=name.size()==2&&name[0]=='h'&&name[1]>='1'&&name[1]<='6';
+        if(is_heading)finish_heading();
         if(block(name))line(d.text);
+        if(is_heading&&!closing){heading_level=static_cast<unsigned>(name[1]-'0');heading_start=d.text.size();}
         if(name=="li"&&!closing)append(d.text,"• ",text_limit);
         if(name=="a"){
             active=link_limit;
@@ -110,6 +124,7 @@ inline Document parse(std::string_view html){
         }
         if(!closing&&name=="img"){auto alt=attribute(tag,"alt");append(d.text,alt,text_limit);}
     }
+    finish_heading();
     for(auto& link:d.links)if(link.label.empty())link.label=link.target.substr(0,160);
     if(d.title.empty())d.title="Document";
     if(d.text.empty())d.text="No readable text in this document.";

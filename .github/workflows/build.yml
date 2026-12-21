@@ -37,7 +37,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: muterornament/Ak-aya
-          ref: b67dde7f1049887d5580c9a0f772743456063556
+          ref: 93b5e2472323526cb3c9f4f63f4570f5577faade
           path: engine
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
@@ -88,6 +88,8 @@ jobs:
         run: |
           $db = Join-Path $env:RUNNER_TEMP "antariksa-test.sqlite"
           Copy-Item package/starter.sqlite $db -Force
+          & engine/target/release/akshaya-search.exe --db "$db" --memory ultra import-listings engine/examples/listings.jsonl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $out = Join-Path $env:RUNNER_TEMP "akshaya-stdout.txt"
           $err = Join-Path $env:RUNNER_TEMP "akshaya-stderr.txt"
           $p = Start-Process engine/target/release/akshaya-search.exe -ArgumentList @('--db',"`"$db`"",'--memory','ultra','serve','127.0.0.1:0') -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
@@ -101,7 +103,12 @@ jobs:
             }
             if (!$root) { throw "Search server did not report loopback address" }
             $health = Invoke-RestMethod "$root/health"
-            if ($health.indexed_pages -lt 8) { throw "Starter index missing" }
+            if ($health.indexed_pages -lt 8 -or $health.version -ne '0.6.0') { throw "Starter index or pinned engine missing" }
+            $stats = Invoke-RestMethod "$root/api/v1/index"
+            if ($stats.memory_profile -ne 'ultra' -or $stats.places -ne 1 -or $stats.products -ne 1) { throw "Index dashboard or listing import incorrect" }
+            $places = Invoke-WebRequest "$root/places?q=cafe&lat=11&lon=77&radius_km=2"
+            $shopping = Invoke-WebRequest "$root/shopping?q=notebook&currency=INR&sort=price"
+            if ($places.Content -notmatch 'Demo Garden Cafe' -or $shopping.Content -notmatch 'Demo notebook') { throw "Vertical search UI missing results" }
             $result = Invoke-RestMethod "$root/api/v1/search?q=HTML&limit=5"
             if (!$result.results -or $result.results.Count -eq 0) { throw "No HTML matches" }
             $lite = Start-Process build/Release/AntariksaLite.exe -ArgumentList "--test-url $root/search?q=HTML" -Wait -PassThru
@@ -116,20 +123,21 @@ jobs:
         run: |
           Copy-Item build/Release/Antariksa.exe,build/Release/AntariksaLite.exe,build/Release/WebView2Loader.dll,engine/target/release/akshaya-search.exe,README.md,LICENSE,assets/web-test.html package
           Copy-Item engine/LICENSE package/AKSHAYA-LICENSE.txt
+          Copy-Item engine/examples/documents.jsonl,engine/examples/listings.jsonl package
           Get-ChildItem "$env:WEBVIEW2_SDK" -File | Where-Object { $_.Name -match 'license|notice' } | Copy-Item -Destination package
-          Compress-Archive -Path package/* -DestinationPath Antariksa-0.3.0-windows-x64.zip -Force
+          Compress-Archive -Path package/* -DestinationPath Antariksa-0.4.0-windows-x64.zip -Force
           New-Item -ItemType Directory -Force lite-package | Out-Null
-          Copy-Item package/AntariksaLite.exe,package/akshaya-search.exe,package/starter.sqlite,package/README.md,package/LICENSE,package/AKSHAYA-LICENSE.txt,package/web-test.html lite-package
-          Compress-Archive -Path lite-package/* -DestinationPath Antariksa-Lite-0.3.0-windows-x64.zip -Force
-          @('Antariksa-0.3.0-windows-x64.zip','Antariksa-Lite-0.3.0-windows-x64.zip') | ForEach-Object {
+          Copy-Item package/AntariksaLite.exe,package/akshaya-search.exe,package/starter.sqlite,package/README.md,package/LICENSE,package/AKSHAYA-LICENSE.txt,package/web-test.html,package/documents.jsonl,package/listings.jsonl lite-package
+          Compress-Archive -Path lite-package/* -DestinationPath Antariksa-Lite-0.4.0-windows-x64.zip -Force
+          @('Antariksa-0.4.0-windows-x64.zip','Antariksa-Lite-0.4.0-windows-x64.zip') | ForEach-Object {
             (Get-FileHash $_ -Algorithm SHA256).Hash + "  $_"
           } | Set-Content -Encoding ascii SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: Antariksa-0.3.0-windows-x64
+          name: Antariksa-0.4.0-windows-x64
           path: |
-            Antariksa-0.3.0-windows-x64.zip
-            Antariksa-Lite-0.3.0-windows-x64.zip
+            Antariksa-0.4.0-windows-x64.zip
+            Antariksa-Lite-0.4.0-windows-x64.zip
             SHA256SUMS.txt
           if-no-files-found: error
       - name: Publish downloadable preview
@@ -138,10 +146,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view v0.3.0-preview --repo "${{ github.repository }}" 2>$null
+          gh release view v0.4.0-preview --repo "${{ github.repository }}" 2>$null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload v0.3.0-preview Antariksa-0.3.0-windows-x64.zip Antariksa-Lite-0.3.0-windows-x64.zip SHA256SUMS.txt --clobber --repo "${{ github.repository }}"
+            gh release upload v0.4.0-preview Antariksa-0.4.0-windows-x64.zip Antariksa-Lite-0.4.0-windows-x64.zip SHA256SUMS.txt --clobber --repo "${{ github.repository }}"
           } else {
-            gh release create v0.3.0-preview Antariksa-0.3.0-windows-x64.zip Antariksa-Lite-0.3.0-windows-x64.zip SHA256SUMS.txt --target "${{ github.sha }}" --prerelease --title "Antariksa 0.3.0 Windows x64 preview" --notes "Native Windows x64 preview with redesigned controls, docked per-tab JavaScript console, DOM and resource inspectors, and full WebView2 developer tools. Includes separate AntariksaLite.exe native reader and Lite-only archive requiring no WebView2. Lite supports bounded HTML/text documents and links, not CSS or JavaScript. Both use local Akshaya. Extract the entire archive." --repo "${{ github.repository }}"
+            gh release create v0.4.0-preview Antariksa-0.4.0-windows-x64.zip Antariksa-Lite-0.4.0-windows-x64.zip SHA256SUMS.txt --target "${{ github.sha }}" --prerelease --title "Antariksa 0.4.0 Windows x64 preview" --notes "Native Windows x64 preview with find-in-page, resource snapshots, JSONL imports, local/shopping search and index dashboard, docked console and full WebView2 developer tools. Lite adds a bounded native document outline and literal find. Includes separate AntariksaLite.exe native reader and Lite-only archive requiring no WebView2. Lite supports bounded HTML/text documents and links, not CSS or JavaScript. Both use local Akshaya. Extract the entire archive." --repo "${{ github.repository }}"
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
