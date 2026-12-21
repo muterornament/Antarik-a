@@ -5,6 +5,7 @@ export struct PaintItem {
     left: length, top: length, item-width: length, item-height: length,
     fill: color, stroke: color, bordered: bool, text: string,
     ink: color, font-size: length, bold: bool, underline: bool, link: string,
+    raster: image, has-raster: bool, alt: string,
 }
 export struct FormField { index: int, label: string, value: string, options: [string], selected-index: int }
 
@@ -53,6 +54,9 @@ export component AppWindow inherits Window {
     in-out property <string> address;
     in property <bool> is-home: true;
     in property <bool> loading;
+    in property <int> zoom-percent: 100;
+    in property <int> find-count;
+    in property <[string]> suggestions;
     in property <bool> has-page;
     in property <string> error-message;
     in property <string> status: "Independent Rust engine";
@@ -84,6 +88,10 @@ export component AppWindow inherits Window {
     callback back();
     callback forward();
     callback reload();
+    callback stop();
+    callback zoom(int);
+    callback find-jump(int);
+    callback dismiss-suggestions();
     callback home();
     callback quick-link(string);
     callback form-select(int);
@@ -94,12 +102,17 @@ export component AppWindow inherits Window {
     callback clear-console();
     public function focus-address() { address-box.focus(); address-box.select-all(); }
     public function shortcuts(event: KeyEvent) -> EventResult {
+        if event.text == Key.Escape && root.suggestions.length > 0 { root.dismiss-suggestions(); return accept; }
+        if event.text == Key.Escape && root.loading { root.stop(); return accept; }
         if event.text == Key.F12 { root.tool-mode = root.tool-mode < 0 ? 0 : -1; return accept; }
         if event.modifiers.control {
             if event.text == "l" || event.text == "L" { root.focus-address(); return accept; }
             if event.text == "t" || event.text == "T" { root.new-tab(); return accept; }
             if event.text == "w" || event.text == "W" { root.close-active(); return accept; }
             if event.text == "r" || event.text == "R" { root.reload(); return accept; }
+            if event.text == "+" || event.text == "=" { root.zoom(1); return accept; }
+            if event.text == "-" { root.zoom(-1); return accept; }
+            if event.text == "0" { root.zoom(0); return accept; }
             if event.text == "f" || event.text == "F" { root.finding = !root.finding; if !root.finding { root.needle = ""; } return accept; }
         }
         return reject;
@@ -154,7 +167,7 @@ export component AppWindow inherits Window {
                 padding: 8px; spacing: 6px; alignment: center;
                 ChromeButton { label: "←"; enabled: root.can-back; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.back(); } }
                 ChromeButton { label: "→"; enabled: root.can-forward; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.forward(); } }
-                ChromeButton { label: "↻"; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.reload(); } }
+                ChromeButton { label: root.loading ? "×" : "↻"; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { if root.loading { root.stop(); } else { root.reload(); } } }
                 ChromeButton { label: "Home"; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.home(); } }
                 address-box := LineEdit {
                     horizontal-stretch: 1; text <=> root.address;
@@ -168,11 +181,32 @@ export component AppWindow inherits Window {
                 ChromeButton { label: root.dark ? "Light" : "Dark"; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.dark = !root.dark; Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; } }
             }
         }
+        if root.suggestions.length > 0: Rectangle {
+            height: 37px + root.suggestions.length * 29px;
+            background: root.panel;
+            VerticalLayout {
+                padding: 6px; spacing: 0px;
+                HorizontalLayout {
+                    height: 25px;
+                    Text { text: "Akṣaya · local suggestions"; color: root.muted; font-size: 12px; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: "Close"; clicked => { root.dismiss-suggestions(); } }
+                }
+                for suggestion in root.suggestions: Rectangle {
+                    height: 29px; border-radius: 5px; background: suggestion-hit.has-hover ? root.hover-bg : transparent;
+                    Text { x: 12px; width: parent.width - 24px; text: suggestion; color: root.ink; overflow: elide; vertical-alignment: center; }
+                    suggestion-hit := TouchArea { mouse-cursor: pointer; clicked => { root.navigate(suggestion); } }
+                }
+            }
+        }
         if root.finding: Rectangle {
             height: 43px; background: root.panel;
             HorizontalLayout { padding: 5px; spacing: 6px;
-                Text { text: "Highlight words"; color: root.ink; vertical-alignment: center; }
-                LineEdit { text <=> root.needle; horizontal-stretch: 1; }
+                Text { text: "Find word"; color: root.ink; vertical-alignment: center; }
+                LineEdit { text <=> root.needle; horizontal-stretch: 1; accepted => { root.find-jump(1); } }
+                Text { text: root.find-count + " matches"; color: root.muted; vertical-alignment: center; }
+                Button { text: "↑"; enabled: root.find-count > 0; clicked => { root.find-jump(-1); } }
+                Button { text: "↓"; enabled: root.find-count > 0; clicked => { root.find-jump(1); } }
                 Button { text: "Clear"; clicked => { root.needle = ""; } }
                 Button { text: "Close"; clicked => { root.finding = false; root.needle = ""; } }
             }
@@ -222,6 +256,7 @@ export component AppWindow inherits Window {
                             for item in root.paint-items: Rectangle {
                                 x: item.left; y: item.top; width: item.item-width; height: item.item-height;
                                 background: item.fill; border-color: item.stroke; border-width: item.bordered ? 1px : 0px;
+                                if item.has-raster: Image { width: parent.width; height: parent.height; source: item.raster; image-fit: contain; accessible-label: item.alt; }
                                 if item.text != "": Text {
                                     text: item.text; color: item.ink; font-size: item.font-size;
                                     font-weight: item.bold ? 700 : 400; vertical-alignment: top; horizontal-alignment: left;
@@ -285,12 +320,15 @@ export component AppWindow inherits Window {
             }
         }
         Rectangle {
-            height: 29px; background: root.shell-bg;
+            height: 37px; background: root.shell-bg;
             HorizontalLayout {
                 padding-left: 10px; padding-right: 10px; spacing: 12px;
                 Text { text: root.search-status; color: root.muted; font-size: 11px; vertical-alignment: center; overflow: elide; max-width: 270px; }
                 Text { text: root.status; color: root.muted; font-size: 11px; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
-                Text { text: "0.6.0 preview"; color: root.muted; font-size: 11px; vertical-alignment: center; }
+                ChromeButton { label: "−"; enabled: root.zoom-percent > 60; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.zoom(-1); } }
+                ChromeButton { label: root.zoom-percent + "%"; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.zoom(0); } }
+                ChromeButton { label: "+"; enabled: root.zoom-percent < 180; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.zoom(1); } }
+                Text { text: "0.7.0 preview"; color: root.muted; font-size: 11px; vertical-alignment: center; }
             }
         }
     }
@@ -304,7 +342,7 @@ export component AppWindow inherits Window {
             TouchArea {}
             VerticalLayout {
                 padding: 20px; spacing: 12px;
-                Text { text: "Antarikṣa 0.6.0"; color: root.ink; font-size: 24px; font-weight: 700; }
+                Text { text: "Antarikṣa 0.7.0"; color: root.ink; font-size: 24px; font-weight: 700; }
                 Text { text: "Independent Rust document engine. Native Slint software-rendered desktop."; color: root.muted; wrap: word-wrap; }
                 AboutSlint {}
                 Rectangle { vertical-stretch: 1; }

@@ -1,30 +1,32 @@
 # Antarikṣa
 
-**Independent Rust browser · Akṣaya Search · Experimental preview v0.6.0**
+**Independent Rust browser · Akṣaya Search · Experimental preview v0.7.0**
 
 Antarikṣa is being developed into an independent browser, rather than a shell around an existing web browser. The primary Windows package now builds the original Rust desktop application in `independent/`. It does not link to or embed Edge, WebView2, Chromium, Gecko, or WebKit. The legacy C++ compatibility browser remains available separately in the [v0.4 release](https://github.com/muterornament/Antarik-a/releases/tag/v0.4.0-preview).
 
 ## Download
 
-[Independent Windows x64 preview](https://github.com/muterornament/Antarik-a/releases/tag/v0.6.0-preview) · [Build status](https://github.com/muterornament/Antarik-a/actions/workflows/independent.yml)
+The new v0.7.0 prerelease is published by GitHub Actions only after Windows smoke tests pass. [Previous tested v0.6.0 preview](https://github.com/muterornament/Antarik-a/releases/tag/v0.6.0-preview).
 
-Extract the whole ZIP, then run **Antariksa.exe**. Akṣaya runs from the included search executable on a randomly assigned loopback port, with an ultra-profile starter index. Direct HTTP(S) navigation still works if the local engine is unavailable. Open **Engine lab** on the new tab page to test the independent document engine. F12 opens developer tools.
+[Independent Windows x64 preview](https://github.com/muterornament/Antarik-a/releases/tag/v0.7.0-preview) · [Build status](https://github.com/muterornament/Antarik-a/actions/workflows/independent.yml)
+
+Extract the whole ZIP, then run **Antariksa.exe**. Akṣaya runs from the included search executable on a randomly assigned loopback port, with an ultra-profile starter index. Direct HTTP(S) navigation still works if the local engine is unavailable. Open **Engine lab** on the new tab page to test the independent document engine. F12 opens developer tools. Ctrl+F finds words; Ctrl+- and Ctrl++ change page zoom and Ctrl+0 resets it. Esc stops an in-progress navigation or closes local suggestions. Stop invalidates stale results and checks for cancellation between requests; an in-flight blocking read still ends at its request timeout.
 
 ## What is implemented
 
 | Layer | Implementation |
 |---|---|
-| Desktop UI | Slint 1.15.1 native software-rendered widgets; eight individually closable tabs, address/search bar, back/forward, reload, home, light/dark mode, word highlighting, status bar and About panel |
-| HTML | HTML5 parser (scraper/html5ever) projected into a bounded Rust document tree; headings, paragraphs, links, lists, entities, alt-text placeholders |
-| CSS | Limited original cascade using type/class/id, descendant and child selectors, specificity, inline styles, inline and same-origin external stylesheets |
-| Layout and paint | First-party block/inline flow layout, measured text wrapping, margins, padding, widths, colors, borders, display lists, link hit testing |
-| Networking | reqwest/rustls, direct HTTP(S); TLS verification; bounded bodies, same-origin stylesheets, limited same-host redirects, no cookies/password submission |
+| Desktop UI | Slint 1.15.1 native software-rendered widgets; eight individually closable tabs, address/search bar, back/forward, reload, home, light/dark mode, word highlighting with next/previous navigation, 60–180% page zoom, stop/reload, native Akṣaya autocomplete, status bar and About panel |
+| HTML | HTML5 parser (scraper/html5ever) projected into a bounded Rust document tree; headings, paragraphs, links, lists, entities, preformatted whitespace, PNG/JPEG raster images and alt-text fallbacks |
+| CSS | Limited original cascade using type/class/id, descendant and child selectors, specificity, inline styles, inline and same-origin external stylesheets; text alignment, line-height, percentage widths, simple equal-column flex rows |
+| Layout and paint | First-party block/inline flow layout, measured text wrapping, margins, padding, widths, colors, borders, image display commands, display lists, link hit testing |
+| Networking | reqwest/rustls, direct HTTP(S); TLS verification; bounded bodies, same-origin stylesheets, limited same-host redirects, cooperative cancellation, 20-second navigation request budget, no cookies/password submission |
 | Forms | Native controls for simple same-origin GET forms, text/number/select and hidden fields; explicit user submission |
 | DevTools | Projected DOM tree, source preview, network summary and explicit JavaScript console |
 | JavaScript | Boa ECMAScript interpreter, in a fresh child process per evaluation with loop, stack and recursion limits and a three-second wall-clock timeout; no host bindings |
-| Search | Akṣaya 0.6.0 local process and starter SQLite index, native search/address routing, index dashboard, Places and Shopping |
+| Search | Akṣaya 0.6.1 local process and starter SQLite index, native search/address routing and contextual suggestions, index dashboard, Places and Shopping |
 
-The GUI toolkit is **not a browser engine**; Antarikṣa's own Rust display list renders the document. Only the current tab retains a fetched document/layout. Inactive tabs keep bounded navigation metadata and reload on selection. One document worker and one optional console worker run at a time. Slint receives only display-list commands within the visible viewport plus 256 logical pixels of overscan, capped at 4,096 items. Text measurements are cached for a single reflow (up to 2,048 entries). Limits are design budgets, not measured whole-browser RAM or a hard OS process sandbox.
+The GUI toolkit is **not a browser engine**; Antarikṣa's own Rust display list renders the document. Only the current tab retains a fetched document/layout. Inactive tabs keep bounded navigation metadata and reload on selection. One document worker, one debounced loopback autocomplete worker and one optional console worker run at a time. Slint receives only display-list commands within the visible viewport plus 256 logical pixels of overscan, capped at 4,096 items. Text measurements are cached for a single reflow (up to 2,048 entries). Up to six unique same-origin PNG/JPEG resources are fetched sequentially per page, with a 256 KiB wire limit per image, 1,024 px maximum dimension and 4 MiB total retained RGBA data. Repeated URLs share raster buffers; Slint caches its own painted image handles, so this is not a whole-process RAM cap. Cross-origin images, other formats and failed images display alt text. Limits are design budgets, not measured whole-browser RAM or a hard OS process sandbox.
 
 ## Architecture
 
@@ -33,7 +35,8 @@ Rust desktop chrome (Slint software renderer)
   | navigation, history, explicit GET forms
   +-- HTTP/TLS document worker (reqwest + rustls)
   |     -> HTML5 parser -> projected tree -> CSS cascade
-  |     -> block/inline layout -> display list -> native paint
+  |     -> block/inline + limited flex layout -> display list -> native paint
+  |     -> bounded same-origin raster decoder -> shared RGBA buffers
   +-- explicit JavaScript console -> bounded Boa child process
   +-- local Akṣaya search process -> loopback HTTP -> SQLite index
 ```
@@ -50,14 +53,14 @@ cargo run --manifest-path independent/Cargo.toml --release --locked
 cargo test --manifest-path independent/Cargo.toml --locked --no-default-features
 ```
 
-The last command tests the document engine without desktop or JavaScript dependencies. The Windows release workflow builds the Rust browser and Akṣaya, validates HTML/CSS layout, the console subprocess, headless Slint software rendering and live loopback retrieval, then packages the native executables. No WebView2 SDK or runtime is required. The included demo is compiled into the browser. Optional legacy C++ targets are documented in [README-legacy.md](README-legacy.md).
+The last command tests the document engine without desktop or JavaScript dependencies. The Windows release workflow builds the Rust browser and Akṣaya, validates HTML/CSS layout, the console subprocess, headless Slint software rendering and live loopback retrieval/autocomplete, then packages the native executables. No WebView2 SDK or runtime is required. The included demo is compiled into the browser. Optional legacy C++ targets are documented in [README-legacy.md](README-legacy.md).
 
 ## Limitations and next milestones
 
-- This is an **experimental independent engine**, not a security-audited replacement for a daily browser. CSS support is a subset: no flex/grid, positioning, complex values, media queries, full cascade or fonts from remote sites. Images are placeholders; no video/audio, canvas, WebGL or browser extensions.
+- This is an **experimental independent engine**, not a security-audited replacement for a daily browser. CSS support is a subset: equal-width flex rows for 2–8 element-only children when space permits; other flex modes and complex positioning, grid, media queries, full cascade and remote fonts are not implemented. PNG and JPEG are supported only with strict limits; no SVG, animated images, video/audio, canvas, WebGL or browser extensions.
 - JavaScript executes only explicitly entered console expressions. Website scripts, DOM bindings, event loops, JS networking and storage remain unimplemented. The console worker is time-limited, not a hardened OS sandbox; a malicious expression can still use memory.
 - No cookies, login/POST forms, TLS certificate exceptions, downloads, automatic cross-origin redirects or persistence of history. Text is normalized as UTF-8, not full encoding sniffing. The document painter does not yet provide full accessibility or complex-script shaping. The desktop renderer does not require hardware OpenGL.
-- Next: origin-separated render processes and platform sandboxing; stronger DOM and CSS style resolution, image decoding and reflow, JS/DOM binding behind a site-isolation boundary; Web Platform Tests and Test262 compatibility; RSS benchmarks on realistic pages.
+- Next: origin-separated render processes and platform sandboxing; stronger DOM and CSS style resolution, additional safe raster formats and reflow, JS/DOM binding behind a site-isolation boundary; Web Platform Tests and Test262 compatibility; RSS benchmarks on realistic pages.
 
 Antarikṣa and Akṣaya are open-source projects; first-party code is MIT. Third-party libraries keep their licenses. Build packages include a dependency license inventory and available upstream license/notice files.
 

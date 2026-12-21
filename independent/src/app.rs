@@ -5,15 +5,19 @@ use antariksa::{
     navigation,
     network::{self, Page},
 };
-use slint::{Color, ModelRc, SharedString, VecModel};
+use slint::{Color, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 slint::include_modules!();
 use std::{
     io::{BufRead, BufReader},
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::mpsc::{self, Receiver},
-    time::Duration,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver},
+        Arc,
+    },
+    time::{Duration, Instant},
 };
 const MAX_TABS: usize = 8;
 const HOME: &str = "antariksa:home";
@@ -126,6 +130,7 @@ pub struct Browser {
     page: Option<Page>,
     layout: Option<(f32, layout::Layout)>,
     pending: Option<Receiver<(u64, Result<Page, String>)>>,
+    cancel: Option<Arc<AtomicBool>>,
     queued: Option<(u64, String)>,
     generation: u64,
     loading: bool,
@@ -142,6 +147,15 @@ pub struct Browser {
     inspector_dirty: bool,
     inspector_mode: i32,
     band_clipped: bool,
+    zoom: f32,
+    images: HashMap<usize, Image>,
+    find_query: String,
+    find_index: Option<usize>,
+    suggest_key: String,
+    suggest_since: Instant,
+    suggest_sent: bool,
+    suggest_dismissed: bool,
+    suggest_pending: Option<Receiver<(String, Vec<String>)>>,
 }
 impl Browser {
     fn new(start_search: bool) -> Self {
@@ -160,6 +174,7 @@ impl Browser {
             page: None,
             layout: None,
             pending: None,
+            cancel: None,
             queued: None,
             generation: 0,
             loading: false,
@@ -176,6 +191,61 @@ impl Browser {
             inspector_dirty: true,
             inspector_mode: -1,
             band_clipped: false,
+            zoom: 1.,
+            images: HashMap::new(),
+            find_query: String::new(),
+            find_index: None,
+            suggest_key: String::new(),
+            suggest_since: Instant::now(),
+            suggest_sent: false,
+            suggest_dismissed: false,
+            suggest_pending: None,
+        }
+    }
+    fn poll_suggestions(&mut self, ui: &AppWindow) {
+        let typed = ui.get_address();
+        let key = if self.root.is_some()
+            && !self.loading
+            && typed.as_str() != self.address
+            && network::suggestion_query(typed.as_str())
+        {
+            typed.to_string()
+        } else {
+            String::new()
+        };
+        if key != self.suggest_key {
+            self.suggest_key = key;
+            self.suggest_since = Instant::now();
+            self.suggest_sent = false;
+            self.suggest_dismissed = false;
+            ui.set_suggestions(ModelRc::default());
+        }
+        match self.suggest_pending.as_ref().map(|r| r.try_recv()) {
+            Some(Ok((key, items))) => {
+                self.suggest_pending = None;
+                if key == self.suggest_key && !self.suggest_dismissed {
+                    ui.set_suggestions(model(items.into_iter().map(SharedString::from).collect()));
+                }
+            }
+            Some(Err(mpsc::TryRecvError::Disconnected)) => self.suggest_pending = None,
+            _ => {}
+        }
+        if self.suggest_pending.is_none()
+            && !self.suggest_key.is_empty()
+            && !self.suggest_sent
+            && !self.suggest_dismissed
+            && self.suggest_since.elapsed() >= Duration::from_millis(280)
+        {
+            if let Some(root) = self.root.clone() {
+                let key = self.suggest_key.clone();
+                let (tx, rx) = mpsc::channel();
+                self.suggest_sent = true;
+                self.suggest_pending = Some(rx);
+                std::thread::spawn(move || {
+                    let items = network::fetch_suggestions(&root, &key).unwrap_or_default();
+                    let _ = tx.send((key, items));
+                });
+            }
         }
     }
     fn poll(&mut self, ui: &AppWindow) {
@@ -210,12 +280,15 @@ impl Browser {
         match received {
             Some(Ok((gen, result))) => {
                 self.pending = None;
+                self.cancel = None;
                 if gen == self.generation {
                     self.loading = false;
                     match result {
                         Ok(page) => {
                             self.tabs[self.active].title = page.document.title.clone();
                             self.address = page.url.clone();
+                            let tab = &mut self.tabs[self.active];
+                            tab.history[tab.pos] = page.url.clone();
                             self.page = Some(page);
                             self.layout = None;
                             self.inspector_dirty = true;
@@ -235,7 +308,8 @@ impl Browser {
             }
             Some(Err(mpsc::TryRecvError::Disconnected)) => {
                 self.pending = None;
-                if self.queued.is_none() {
+                self.cancel = None;
+                if self.queued.is_none() && self.loading {
                     self.loading = false;
                     self.error = Some("Document worker terminated.".into());
                 }
@@ -263,6 +337,7 @@ impl Browser {
                 _ => {}
             }
         }
+        self.poll_suggestions(ui);
         if self.console_log.len() > 32 {
             self.console_log.drain(..self.console_log.len() - 32);
         }
@@ -270,16 +345,25 @@ impl Browser {
     fn launch(&mut self, gen: u64, url: String) {
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel = Some(cancel.clone());
         std::thread::spawn(move || {
-            let result = network::fetch(&url);
+            let result = network::fetch_with_cancel(&url, &cancel);
             let _ = tx.send((gen, result));
         });
     }
     fn navigate(&mut self, url: String, record: bool, ui: &AppWindow) {
+        if let Some(cancel) = &self.cancel {
+            cancel.store(true, Ordering::Relaxed);
+        }
         self.generation = self.generation.wrapping_add(1);
         self.inspector_dirty = true;
         self.queued = None;
         self.page = None;
+        self.suggest_key.clear();
+        ui.set_suggestions(ModelRc::default());
+        self.images.clear();
+        self.find_index = None;
         self.layout = None;
         self.error = None;
         self.reset_scroll = true;
@@ -360,6 +444,83 @@ impl Browser {
         }
         self.active = self.active.min(self.tabs.len() - 1);
         self.reload(ui);
+    }
+    fn stop(&mut self, ui: &AppWindow) {
+        if !self.loading {
+            return;
+        }
+        // Invalidate the outstanding result, but keep at most one blocking HTTP
+        // worker alive until its bounded request completes.
+        if let Some(cancel) = &self.cancel {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.queued = None;
+        self.loading = false;
+        self.error = Some("Navigation stopped. Reload to retry.".into());
+        self.tabs[self.active].title = "Stopped".into();
+        self.sync_tabs(ui);
+    }
+    fn change_zoom(&mut self, delta: i32, ui: &AppWindow) {
+        let percent = if delta == 0 {
+            100
+        } else {
+            ((self.zoom * 100.).round() as i32 + delta * 10).clamp(60, 180)
+        };
+        self.zoom = percent as f32 / 100.;
+        self.layout = None;
+        self.band = None;
+        self.find_index = None;
+        self.reset_scroll = true;
+        ui.set_zoom_percent(percent);
+    }
+    fn matches(&self, needle: &str) -> Vec<(f32, f32)> {
+        if needle.is_empty() {
+            return vec![];
+        }
+        let Some((_, display)) = &self.layout else {
+            return vec![];
+        };
+        let mut result: Vec<_> = display
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                Draw::Text { rect, text, .. } if text.to_lowercase().contains(needle) => {
+                    Some((rect.y, rect.x))
+                }
+                _ => None,
+            })
+            .collect();
+        result.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        result
+    }
+    fn jump_find(&mut self, direction: i32, ui: &AppWindow) {
+        let needle = ui
+            .get_needle()
+            .chars()
+            .take(128)
+            .collect::<String>()
+            .to_lowercase();
+        if needle != self.find_query {
+            self.find_query = needle.clone();
+            self.find_index = None;
+        }
+        let matches = self.matches(&needle);
+        if matches.is_empty() {
+            self.find_index = None;
+            return;
+        }
+        let n = matches.len();
+        let i = match self.find_index {
+            Some(i) if direction < 0 => (i + n - 1) % n,
+            Some(i) => (i + 1) % n,
+            None if direction < 0 => n - 1,
+            None => 0,
+        };
+        self.find_index = Some(i);
+        let max_scroll = (ui.get_content_height() - ui.get_page_height()).max(0.);
+        ui.set_page_offset(-(matches[i].0 * self.zoom - 24.).clamp(0., max_scroll));
+        self.band = None;
     }
     fn reload(&mut self, ui: &AppWindow) {
         let u = self.tabs[self.active].url().to_owned();
@@ -523,7 +684,7 @@ impl Browser {
                 while !source.is_char_boundary(end) { end -= 1; }
                 format!("First 16 KiB of normalized source\n\n{}", &source[..end])
             }
-            2 => format!("{}\n\n{}\nDocument bytes: {}\nSame-origin stylesheets: {}\nScripts not executed: {}\nTruncated: {}\n\nDirect HTTP(S), no cookies or WebView.", p.url, p.status, p.bytes, p.stylesheet_count, p.document.scripts, p.document.truncated),
+            2 => format!("{}\n\n{}\nDocument bytes: {}\nSame-origin stylesheets: {}\nScripts not executed: {}\nDecoded images: {} ({} KiB)\nTruncated: {}\n\nDirect HTTP(S), no cookies or WebView.", p.url, p.status, p.bytes, p.stylesheet_count, p.document.scripts, p.document.image_count, p.document.image_bytes / 1024, p.document.truncated),
             _ => String::new()
         }
     }
@@ -565,7 +726,8 @@ impl Browser {
             "Independent Rust engine".into()
         };
         if let Some(page) = &self.page {
-            let width = ui.get_page_width().max(200.);
+            let zoom = self.zoom;
+            let width = (ui.get_page_width() / zoom).max(200.);
             if self
                 .layout
                 .as_ref()
@@ -578,8 +740,8 @@ impl Browser {
                         return w;
                     }
                     ui.set_measure_word(word.into());
-                    ui.set_measure_size(size);
-                    let w = ui.get_measured_width();
+                    ui.set_measure_size(size * zoom);
+                    let w = ui.get_measured_width() / zoom;
                     let w = if w.is_finite() && w > 0. {
                         w
                     } else {
@@ -590,18 +752,32 @@ impl Browser {
                     }
                     w
                 });
-                ui.set_content_height(display.height.max(1.));
+                ui.set_content_height((display.height * zoom).max(1.));
                 self.layout = Some((width, display));
                 self.band = None;
             }
             if let Some((_, display)) = &self.layout {
                 let top = (-ui.get_page_offset()).max(0.);
                 let height = ui.get_page_height().max(1.);
-                let needle = ui.get_needle().to_lowercase();
+                let needle = ui
+                    .get_needle()
+                    .chars()
+                    .take(128)
+                    .collect::<String>()
+                    .to_lowercase();
+                if needle != self.find_query {
+                    self.find_query = needle.clone();
+                    self.find_index = None;
+                }
+                if self.band.as_ref().is_none_or(|(_, _, n)| *n != needle) {
+                    let count = display.commands.iter().filter(|c| matches!(c,Draw::Text {text,..} if !needle.is_empty() && text.to_lowercase().contains(&needle))).count();
+                    ui.set_find_count(count as i32);
+                }
                 if self.band.as_ref().is_none_or(|(t, h, n)| {
                     (t - top).abs() > 128. || (h - height).abs() > 1. || *n != needle
                 }) {
-                    let (items, clipped) = project(display, top, height, &needle);
+                    let (items, clipped) =
+                        project(display, top, height, &needle, zoom, &mut self.images);
                     ui.set_paint_items(model(items));
                     self.band = Some((top, height, needle));
                     self.band_clipped = clipped;
@@ -612,8 +788,15 @@ impl Browser {
                 if display.limited {
                     status.push_str(" · layout capped");
                 }
-                status.push_str(&format!(" · {} paint commands", display.commands.len()));
+                status.push_str(&format!(
+                    " · {} paint commands · {} images",
+                    display.commands.len(),
+                    page.document.image_count
+                ));
             }
+        }
+        if self.page.is_none() {
+            ui.set_find_count(0);
         }
         ui.set_status(status.into());
     }
@@ -625,11 +808,17 @@ fn project(
     top: f32,
     height: f32,
     needle: &str,
+    zoom: f32,
+    images: &mut HashMap<usize, Image>,
 ) -> (Vec<PaintItem>, bool) {
     let mut items = Vec::new();
     for command in &display.commands {
-        let r = match command {
-            Draw::Box { rect, .. } | Draw::Text { rect, .. } => rect,
+        let rect = command.rect();
+        let r = layout::Rect {
+            x: rect.x * zoom,
+            y: rect.y * zoom,
+            w: rect.w * zoom,
+            h: rect.h * zoom,
         };
         if r.y + r.h < top - 256. || r.y > top + height + 256. {
             continue;
@@ -665,13 +854,32 @@ fn project(
             } => {
                 item.text = text.as_str().into();
                 item.ink = color(style.color);
-                item.font_size = style.size;
+                item.font_size = style.size * zoom;
                 item.bold = style.bold;
                 item.underline = style.underline;
                 item.link = link.as_deref().unwrap_or("").into();
                 if !needle.is_empty() && text.to_lowercase().contains(needle) {
                     item.fill = color([255, 228, 125]);
                 }
+            }
+            Draw::Image {
+                raster, alt, link, ..
+            } => {
+                let key = std::sync::Arc::as_ptr(raster) as usize;
+                item.raster = images
+                    .entry(key)
+                    .or_insert_with(|| {
+                        let pixels = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+                            &raster.rgba,
+                            raster.width,
+                            raster.height,
+                        );
+                        Image::from_rgba8(pixels)
+                    })
+                    .clone();
+                item.has_raster = true;
+                item.alt = alt.as_str().into();
+                item.link = link.as_deref().unwrap_or("").into();
             }
         }
         items.push(item);
@@ -717,6 +925,19 @@ pub fn run() -> Result<(), slint::PlatformError> {
     });
     bind!(on_forward, |b, u| {
         b.back(&u, true);
+    });
+    bind!(on_dismiss_suggestions, |b, u| {
+        b.suggest_dismissed = true;
+        u.set_suggestions(ModelRc::default());
+    });
+    bind!(on_stop, |b, u| {
+        b.stop(&u);
+    });
+    bind!(on_zoom, |b, u, d| {
+        b.change_zoom(d, &u);
+    });
+    bind!(on_find_jump, |b, u, d| {
+        b.jump_find(d, &u);
     });
     bind!(on_reload, |b, u| {
         b.reload(&u);
@@ -821,6 +1042,18 @@ mod tests {
         browser.navigate(DEMO.into(), true, &ui);
         browser.refresh(&ui);
         assert!(slint::Model::row_count(&ui.get_paint_items()) > 8);
+        assert!(slint::Model::iter(&ui.get_paint_items()).any(|item| item.has_raster));
+        assert_eq!(browser.images.len(), 1);
+        browser.change_zoom(2, &ui);
+        browser.refresh(&ui);
+        assert_eq!(ui.get_zoom_percent(), 120);
+        ui.set_needle("native".into());
+        browser.refresh(&ui);
+        assert!(ui.get_find_count() > 0);
+        browser.jump_find(1, &ui);
+        assert!(browser.find_index.is_some());
+        browser.change_zoom(0, &ui);
+        browser.refresh(&ui);
         window.request_redraw();
         assert!(window.draw_if_needed(|renderer| {
             renderer.render(&mut pixels, 1000);
@@ -843,11 +1076,18 @@ mod tests {
         let display = layout::build(&page.document, 640., |s, size| {
             s.chars().count() as f32 * size * 0.6
         });
-        let (items, limited) = project(&display, 0., 300., "");
+        let (items, limited) = project(&display, 0., 300., "", 1., &mut HashMap::new());
         assert!(!items.is_empty() && !limited);
         assert!(items.iter().all(|i| i.top <= 556.));
-        assert!(project(&display, display.height + 1000., 300., "")
-            .0
-            .is_empty());
+        assert!(project(
+            &display,
+            display.height + 1000.,
+            300.,
+            "",
+            1.,
+            &mut HashMap::new()
+        )
+        .0
+        .is_empty());
     }
 }

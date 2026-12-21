@@ -21,6 +21,14 @@ fn main() {
         let valid = valid && antariksa::script::isolated("6*7").is_ok_and(|s| s == "42");
         std::process::exit(if valid { 0 } else { 1 });
     }
+    if args.get(1).map(String::as_str) == Some("--test-suggestions") {
+        let okay = args
+            .get(2)
+            .zip(args.get(3))
+            .and_then(|(root, q)| antariksa::network::fetch_suggestions(root, q).ok())
+            .is_some_and(|items| !items.is_empty());
+        std::process::exit(if okay { 0 } else { 1 });
+    }
     if args.get(1).map(String::as_str) == Some("--test-url") {
         let okay = args
             .get(2)

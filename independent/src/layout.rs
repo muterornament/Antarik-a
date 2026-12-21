@@ -1,5 +1,5 @@
-//! A small flow layout and display list, independent of the desktop toolkit.
-use crate::document::{Color, Display, Document, Element, Node, Style};
+//! Bounded, toolkit-independent flow layout and display list.
+use crate::document::{Align, Color, Display, Document, Element, ImageRef, Node, Raster, Style};
 use std::sync::Arc;
 const MAX_COMMANDS: usize = 16_384;
 #[derive(Clone, Copy, Debug, Default)]
@@ -22,6 +22,24 @@ pub enum Command {
         style: Style,
         link: Option<Arc<str>>,
     },
+    Image {
+        rect: Rect,
+        raster: Arc<Raster>,
+        alt: String,
+        link: Option<Arc<str>>,
+    },
+}
+impl Command {
+    pub fn rect(&self) -> &Rect {
+        match self {
+            Self::Box { rect, .. } | Self::Text { rect, .. } | Self::Image { rect, .. } => rect,
+        }
+    }
+    fn rect_mut(&mut self) -> &mut Rect {
+        match self {
+            Self::Box { rect, .. } | Self::Text { rect, .. } | Self::Image { rect, .. } => rect,
+        }
+    }
 }
 #[derive(Debug)]
 pub struct Layout {
@@ -36,9 +54,11 @@ struct Flow {
     y: f32,
     line: f32,
     pending_space: bool,
+    line_start: usize,
+    align: Align,
 }
 impl Flow {
-    fn new(x: f32, y: f32, width: f32) -> Self {
+    fn new(x: f32, y: f32, width: f32, start: usize, align: Align) -> Self {
         Self {
             left: x,
             right: x + width,
@@ -46,13 +66,29 @@ impl Flow {
             y,
             line: 0.,
             pending_space: false,
+            line_start: start,
+            align,
         }
     }
-    fn newline(&mut self, minimum: f32) {
+    fn newline(&mut self, minimum: f32, commands: &mut [Command]) {
+        if self.line > 0. {
+            let free = (self.right - self.x).max(0.);
+            let shift = match self.align {
+                Align::Left => 0.,
+                Align::Center => free / 2.,
+                Align::Right => free,
+            };
+            if shift > 0. {
+                for c in &mut commands[self.line_start..] {
+                    c.rect_mut().x += shift;
+                }
+            }
+        }
         self.y += self.line.max(minimum);
         self.x = self.left;
         self.line = 0.;
         self.pending_space = false;
+        self.line_start = commands.len();
     }
 }
 struct Engine<F> {
@@ -69,8 +105,43 @@ impl<F: FnMut(&str, f32) -> f32> Engine<F> {
             true
         }
     }
+    fn newline(&mut self, f: &mut Flow, min: f32) {
+        f.newline(min, &mut self.commands);
+    }
     fn text(&mut self, flow: &mut Flow, text: &str, style: Style, link: Option<&Arc<str>>) {
-        // Collapse HTML whitespace across inline nodes; split huge unbroken tokens to bound paint work.
+        if style.preserve_space {
+            // Preserve newlines, tabs and indentation. Long lines wrap to the bounded viewport.
+            let mut chunk = String::new();
+            for ch in text.chars() {
+                if ch == '\n' || ch == '\r' {
+                    if ch == '\r' {
+                        continue;
+                    }
+                    if !chunk.is_empty() {
+                        self.word(flow, &chunk, style, link);
+                        chunk.clear();
+                    }
+                    self.newline(flow, style.size * style.line_height);
+                } else {
+                    if ch == '\t' {
+                        chunk.push_str("    ");
+                    } else {
+                        chunk.push(ch);
+                    }
+                    if chunk.chars().count() >= 16 {
+                        self.word(flow, &chunk, style, link);
+                        chunk.clear();
+                    }
+                }
+                if self.limited {
+                    return;
+                }
+            }
+            if !chunk.is_empty() {
+                self.word(flow, &chunk, style, link);
+            }
+            return;
+        }
         for part in text.split_inclusive(char::is_whitespace) {
             let word = part.trim_end_matches(char::is_whitespace);
             if word.is_empty() {
@@ -89,7 +160,7 @@ impl<F: FnMut(&str, f32) -> f32> Engine<F> {
                 }
             }
             if !chunk.is_empty() {
-                self.word(flow, &chunk, style, link)
+                self.word(flow, &chunk, style, link);
             }
             if self.limited {
                 return;
@@ -108,12 +179,12 @@ impl<F: FnMut(&str, f32) -> f32> Engine<F> {
             0.
         };
         if flow.x + space + width > flow.right && flow.x > flow.left {
-            flow.newline(style.size * 1.3)
+            self.newline(flow, style.size * style.line_height);
         } else {
-            flow.x += space
+            flow.x += space;
         }
         flow.pending_space = false;
-        let height = style.size * 1.35;
+        let height = style.size * style.line_height;
         self.commands.push(Command::Text {
             rect: Rect {
                 x: flow.x,
@@ -128,24 +199,107 @@ impl<F: FnMut(&str, f32) -> f32> Engine<F> {
         flow.x += width;
         flow.line = flow.line.max(height);
     }
+    fn image(&mut self, flow: &mut Flow, image: &ImageRef, style: Style, link: Option<&Arc<str>>) {
+        let Some(raster) = &image.raster else {
+            self.text(flow, &format!("[{}]", image.alt), style, link);
+            return;
+        };
+        if !self.room() {
+            return;
+        }
+        let ratio = raster.width as f32 / raster.height.max(1) as f32;
+        let mut w = image
+            .width
+            .or_else(|| style.percent_width.map(|p| (flow.right - flow.left) * p))
+            .or_else(|| image.height.map(|h| h * ratio))
+            .unwrap_or(raster.width as f32);
+        let mut h = image.height.unwrap_or(w / ratio);
+        let shrink = ((flow.right - flow.left).max(1.) / w).min(1.);
+        w *= shrink;
+        h *= shrink;
+        if flow.x + w > flow.right && flow.x > flow.left {
+            self.newline(flow, 0.);
+        }
+        self.commands.push(Command::Image {
+            rect: Rect {
+                x: flow.x,
+                y: flow.y,
+                w,
+                h,
+            },
+            raster: raster.clone(),
+            alt: image.alt.clone(),
+            link: link.cloned(),
+        });
+        flow.x += w;
+        flow.line = flow.line.max(h);
+        flow.pending_space = false;
+    }
+    fn child(&mut self, child: &Node, owner: &Element, flow: &mut Flow, link: Option<&Arc<str>>) {
+        match child {
+            Node::Text(t) => self.text(flow, t, owner.style, link),
+            Node::Break => self.newline(flow, owner.style.size * owner.style.line_height),
+            Node::Image(img) => self.image(flow, img, owner.style, link),
+            Node::Element(el) => match el.style.display {
+                Display::Block | Display::Flex => {
+                    self.newline(flow, 0.);
+                    self.block(el, flow, link);
+                    flow.line_start = self.commands.len();
+                }
+                Display::Inline => self.children(el, flow, link),
+                Display::None => {}
+            },
+        }
+    }
     fn children(&mut self, e: &Element, flow: &mut Flow, inherited_link: Option<&Arc<str>>) {
         let link = e.href.as_ref().or(inherited_link);
+        // A conservative equal-width flex-row subset for element-only containers.
+        // Mixed text, column flex and narrow containers fall back to normal flow.
+        let flex = e.style.display == Display::Flex
+            && !e.style.flex_column
+            && e.children.iter().all(|n| {
+                matches!(n, Node::Element(_)) || matches!(n,Node::Text(t) if t.trim().is_empty())
+            });
+        let count = e
+            .children
+            .iter()
+            .filter(|n| matches!(n, Node::Element(_)))
+            .count();
+        if flex && (2..=8).contains(&count) {
+            let gap = e.style.gap;
+            let width = (flow.right - flow.left - gap * (count - 1) as f32) / count as f32;
+            if width >= 60. {
+                let mut bottom = flow.y;
+                for (i, child) in e
+                    .children
+                    .iter()
+                    .filter(|n| matches!(n, Node::Element(_)))
+                    .enumerate()
+                {
+                    let Node::Element(el) = child else { continue };
+                    let mut column = Flow::new(
+                        flow.left + i as f32 * (width + gap),
+                        flow.y,
+                        width,
+                        self.commands.len(),
+                        el.style.align,
+                    );
+                    self.block(el, &mut column, link);
+                    bottom = bottom.max(column.y);
+                    if self.limited {
+                        break;
+                    }
+                }
+                flow.y = bottom;
+                flow.line_start = self.commands.len();
+                return;
+            }
+        }
         for child in &e.children {
             if self.limited {
                 break;
             }
-            match child {
-                Node::Text(text) => self.text(flow, text, e.style, link),
-                Node::Break => flow.newline(e.style.size * 1.35),
-                Node::Element(el) => match el.style.display {
-                    Display::Block => {
-                        flow.newline(0.);
-                        self.block(el, flow, link);
-                    }
-                    Display::Inline => self.children(el, flow, link),
-                    Display::None => {}
-                },
-            }
+            self.child(child, e, flow, link);
         }
     }
     fn block(&mut self, e: &Element, outer: &mut Flow, link: Option<&Arc<str>>) {
@@ -157,6 +311,7 @@ impl<F: FnMut(&str, f32) -> f32> Engine<F> {
         let margin = s.margin.min((available - 20.) / 2.).max(0.);
         let width = s
             .width
+            .or_else(|| s.percent_width.map(|p| available * p))
             .unwrap_or(available - 2. * margin)
             .min(available - 2. * margin)
             .max(20.);
@@ -174,9 +329,15 @@ impl<F: FnMut(&str, f32) -> f32> Engine<F> {
             background: s.background,
             border: s.border,
         });
-        let mut inner = Flow::new(x + padding, y + padding, (width - 2. * padding).max(10.));
+        let mut inner = Flow::new(
+            x + padding,
+            y + padding,
+            (width - 2. * padding).max(10.),
+            self.commands.len(),
+            s.align,
+        );
         self.children(e, &mut inner, link);
-        inner.newline(0.);
+        self.newline(&mut inner, 0.);
         let height = (inner.y - y + padding).max(if s.background.is_some() {
             padding * 2. + 4.
         } else {
@@ -186,6 +347,7 @@ impl<F: FnMut(&str, f32) -> f32> Engine<F> {
             rect.h = height;
         }
         outer.y = y + height + margin;
+        outer.line_start = self.commands.len();
     }
 }
 pub fn build<F: FnMut(&str, f32) -> f32>(doc: &Document, width: f32, measure: F) -> Layout {
@@ -195,7 +357,7 @@ pub fn build<F: FnMut(&str, f32) -> f32>(doc: &Document, width: f32, measure: F)
         measure,
         limited: false,
     };
-    let mut flow = Flow::new(14., 14., width - 28.);
+    let mut flow = Flow::new(14., 14., width - 28., 0, Align::Left);
     engine.block(&doc.root, &mut flow, None);
     Layout {
         commands: engine.commands,

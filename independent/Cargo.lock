@@ -118,12 +118,14 @@ checksum = "6c7a9e344b352bef7873e51ff425c2f90d5aa2a252db2b84289c93ff30beb3d7"
 
 [[package]]
 name = "antariksa"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "boa_engine",
  "fontique",
+ "image",
  "reqwest",
  "scraper",
+ "serde_json",
  "slint",
  "slint-build",
  "url",

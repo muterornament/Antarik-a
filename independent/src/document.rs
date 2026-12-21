@@ -13,9 +13,31 @@ pub const MAX_RULES: usize = 128;
 pub enum Display {
     Block,
     Inline,
+    Flex,
     None,
 }
 pub type Color = [u8; 3];
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Align {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+#[derive(Clone, Debug)]
+pub struct Raster {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+#[derive(Clone, Debug)]
+pub struct ImageRef {
+    pub url: Option<Arc<str>>,
+    pub alt: String,
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+    pub raster: Option<Arc<Raster>>,
+}
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Style {
     pub display: Display,
@@ -28,6 +50,12 @@ pub struct Style {
     pub padding: f32,
     pub width: Option<f32>,
     pub border: Option<Color>,
+    pub percent_width: Option<f32>,
+    pub align: Align,
+    pub preserve_space: bool,
+    pub line_height: f32,
+    pub flex_column: bool,
+    pub gap: f32,
 }
 impl Default for Style {
     fn default() -> Self {
@@ -42,6 +70,12 @@ impl Default for Style {
             padding: 0.,
             width: None,
             border: None,
+            percent_width: None,
+            align: Align::Left,
+            preserve_space: false,
+            line_height: 1.35,
+            flex_column: false,
+            gap: 0.,
         }
     }
 }
@@ -49,6 +83,7 @@ impl Default for Style {
 pub enum Node {
     Text(String),
     Break,
+    Image(ImageRef),
     Element(Element),
 }
 #[derive(Clone, Debug)]
@@ -95,6 +130,8 @@ pub struct Document {
     pub forms: Vec<Form>,
     pub source: String,
     pub scripts: usize,
+    pub image_count: usize,
+    pub image_bytes: usize,
 }
 struct Rule {
     selector: Selector,
@@ -149,6 +186,7 @@ fn declarations(style: &mut Style, css: &str) {
             "display" => match v {
                 "none" => style.display = Display::None,
                 "block" => style.display = Display::Block,
+                "flex" => style.display = Display::Flex,
                 "inline" | "inline-block" => style.display = Display::Inline,
                 _ => {}
             },
@@ -190,8 +228,51 @@ fn declarations(style: &mut Style, css: &str) {
                 }
             }
             "width" | "max-width" => {
-                if let Some(n) = px(v, 4096.).filter(|n| *n >= 20.) {
-                    style.width = Some(n)
+                if v == "auto" {
+                    style.width = None;
+                    style.percent_width = None;
+                } else if let Some(n) = px(v, 4096.).filter(|n| *n >= 20.) {
+                    style.width = Some(n);
+                    style.percent_width = None;
+                } else if let Some(n) = v
+                    .strip_suffix('%')
+                    .and_then(|n| n.parse::<f32>().ok())
+                    .filter(|n| n.is_finite() && *n > 0. && *n <= 100.)
+                {
+                    style.percent_width = Some(n / 100.);
+                    style.width = None;
+                }
+            }
+            "text-align" => match v {
+                "left" | "start" => style.align = Align::Left,
+                "center" => style.align = Align::Center,
+                "right" | "end" => style.align = Align::Right,
+                _ => {}
+            },
+            "white-space" => match v {
+                "pre" | "pre-wrap" | "break-spaces" => style.preserve_space = true,
+                "normal" => style.preserve_space = false,
+                _ => {}
+            },
+            "line-height" => {
+                if v == "normal" {
+                    style.line_height = 1.35;
+                } else if let Ok(n) = v.parse::<f32>() {
+                    if n.is_finite() && (1.0..=3.0).contains(&n) {
+                        style.line_height = n;
+                    }
+                } else if let Some(n) = px(v, 216.) {
+                    style.line_height = (n / style.size).clamp(1., 3.);
+                }
+            }
+            "flex-direction" => match v {
+                "row" => style.flex_column = false,
+                "column" => style.flex_column = true,
+                _ => {}
+            },
+            "gap" | "column-gap" => {
+                if let Some(n) = px(v, 48.) {
+                    style.gap = n;
                 }
             }
             "border-color" => {
@@ -299,6 +380,9 @@ fn default_style(tag: &str, parent: Style) -> Style {
         size: parent.size,
         bold: parent.bold,
         underline: parent.underline,
+        align: parent.align,
+        preserve_space: parent.preserve_space,
+        line_height: parent.line_height,
         ..Style::default()
     };
     if matches!(
@@ -355,7 +439,11 @@ fn default_style(tag: &str, parent: Style) -> Style {
             s.bold = true;
             s.margin = 6.
         }
-        "p" | "blockquote" | "ul" | "ol" | "pre" => s.margin = 6.,
+        "pre" => {
+            s.margin = 6.;
+            s.preserve_space = true;
+        }
+        "p" | "blockquote" | "ul" | "ol" => s.margin = 6.,
         "strong" | "b" | "th" => s.bold = true,
         "small" => s.size = (s.size - 2.).max(10.),
         "a" => {
@@ -420,14 +508,27 @@ impl Builder<'_> {
         }
         let mut children = Vec::new();
         if tag == "img" {
-            children.push(Node::Text(format!(
-                "[Image: {}]",
-                e.attr("alt")
-                    .unwrap_or("not loaded")
+            let dimension = |name| {
+                e.attr(name)
+                    .and_then(|v| v.parse::<f32>().ok())
+                    .filter(|n| n.is_finite() && *n >= 1. && *n <= 4096.)
+            };
+            children.push(Node::Image(ImageRef {
+                url: e
+                    .attr("src")
+                    .and_then(|s| resolve(self.base, s))
+                    .filter(|u| u.origin() == self.base.origin())
+                    .map(|u| Arc::from(u.as_str())),
+                alt: e
+                    .attr("alt")
+                    .unwrap_or("Image unavailable")
                     .chars()
                     .take(160)
-                    .collect::<String>()
-            )))
+                    .collect(),
+                width: style.width.or_else(|| dimension("width")),
+                height: dimension("height"),
+                raster: None,
+            }));
         }
         if tag == "li" {
             children.push(Node::Text("• ".into()))
@@ -638,5 +739,49 @@ pub fn parse(source: String, base: &Url, external_css: &[String]) -> Document {
         forms: forms(&html, base),
         source,
         scripts: html.select(&Selector::parse("script").unwrap()).count(),
+        image_count: 0,
+        image_bytes: 0,
+    }
+}
+
+impl Document {
+    pub fn image_urls(&self, limit: usize) -> Vec<Arc<str>> {
+        fn visit(e: &Element, out: &mut Vec<Arc<str>>, limit: usize) {
+            for node in &e.children {
+                if out.len() >= limit {
+                    return;
+                }
+                match node {
+                    Node::Image(img) => {
+                        if let Some(url) = &img.url {
+                            if !out.contains(url) {
+                                out.push(url.clone());
+                            }
+                        }
+                    }
+                    Node::Element(e) => visit(e, out, limit),
+                    _ => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        visit(&self.root, &mut out, limit);
+        out
+    }
+    pub fn attach_image(&mut self, url: &str, raster: Arc<Raster>) {
+        fn visit(e: &mut Element, url: &str, raster: &Arc<Raster>) {
+            for node in &mut e.children {
+                match node {
+                    Node::Image(img) if img.url.as_deref() == Some(url) => {
+                        img.raster = Some(raster.clone())
+                    }
+                    Node::Element(el) => visit(el, url, raster),
+                    _ => {}
+                }
+            }
+        }
+        visit(&mut self.root, url, &raster);
+        self.image_count += 1;
+        self.image_bytes += raster.rgba.len();
     }
 }

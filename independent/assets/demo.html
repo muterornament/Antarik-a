@@ -8,13 +8,20 @@ h1 { color: #105d4e; font-size: 36px; }
 .card h2 { color: #105d4e; }
 #notice { background-color: #d9eee5; padding: 12px; }
 .hidden { display: none; }
+.row { display: flex; gap: 12px; }
+.center { text-align: center; }
+pre { background: #e8f1ed; padding: 8px; white-space: pre-wrap; line-height: 1.5; }
 a { color: #126e91; text-decoration: underline; }
 </style></head>
 <body>
 <h1>The independent web</h1>
 <p>This is a real HTML document rendered by Antarikṣa's new Rust engine. No Edge, Chromium or WebView component is involved.</p>
-<div class="card"><h2>HTML structure</h2><p>Headings, paragraphs, nested blocks, <strong>emphasis</strong> and <a href="https://example.org/">clickable HTTP links</a>.</p></div>
-<div class="card"><h2>CSS styling</h2><p>Selector matching, backgrounds, borders, text colors, margins, padding and font sizes. Resize the window to see line wrapping.</p></div>
+<div class="card center"><img src="/engine-raster.png" width="160" alt="Built-in raster renderer sample"><p>Native RGBA image · no network required</p></div>
+<div class="row"><div class="card"><h2>HTML structure</h2><p>Headings, paragraphs, nested blocks, <strong>emphasis</strong> and <a href="https://example.org/">clickable HTTP links</a>.</p></div>
+<div class="card"><h2>CSS styling</h2><p>Selector matching, backgrounds, borders, text colors, margins, padding and font sizes. Resize the window to see line wrapping.</p></div></div>
+<pre>fn render() {
+    // Preserve this indentation.
+}</pre>
 <p id="notice">Open Developer Tools to inspect the DOM, source, network and run explicit JavaScript expressions in an isolated worker process.</p>
 <p class="hidden">This text must not appear in the display list.</p>
 <script>throw new Error("Automatic scripts must not execute")</script>
