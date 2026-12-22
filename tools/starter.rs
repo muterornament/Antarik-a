@@ -14,6 +14,14 @@ fn main()->anyhow::Result<()>{
       ("https://www.sqlite.org/fts5.html","SQLite FTS5 — documentation","Starter index: SQLite full text search uses a disk-backed inverted index, queries, BM25 relevance and tokenization."),
     ];
     for (url,title,body) in pages { index.upsert(&Page{url:url.into(),title:title.into(),body:body.into(),links:vec![]})?; }
+    // All records are explicitly labelled fictional examples. Existing user
+    // databases are not overwritten; this file is copied only on first launch.
+    let examples=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    assert_eq!(index.import_references(examples.join("references.jsonl"),16)?,4);
+    assert_eq!(index.import_feed(examples.join("news.xml"),"https://example.org/demo/rss","en","CC0-1.0 (fictional demo data)",1760000000)?,1);
+    assert_eq!(index.import_routes(examples.join("roads.jsonl"))?,(4,4));
+    assert_eq!(index.import_listings(examples.join("listings.jsonl"))?,2);
+    assert_eq!(index.route(1,3)?.distance_meters,Some(300));
     index.rebuild_signals()?;
     assert!(!index.search("HTML",20)?.is_empty());
     assert!(!index.search("Akṣaya",20)?.is_empty());

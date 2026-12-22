@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: muterornament/Ak-aya
-          ref: c43e33a887cc5de283727c477185180e8d720414
+          ref: c5be8d9cce74e77e1b61023d80af01e7c0449f7a
           path: engine
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
@@ -70,12 +70,18 @@ jobs:
             }
             if (!$root) { throw "Akshaya endpoint not detected" }
             $health = Invoke-RestMethod "$root/health"
-            if ($health.version -ne '0.6.1' -or $health.indexed_pages -lt 8) { throw "Wrong engine or starter database" }
+            if ($health.version -ne '0.9.0' -or $health.indexed_pages -lt 8) { throw "Wrong engine or starter database" }
             $test = Start-Process independent/target/release/antariksa.exe -ArgumentList "--test-url $root/search?q=HTML" -Wait -PassThru
             if ($test.ExitCode -ne 0) { throw "Independent Rust HTTP/HTML smoke failed" }
             $suggest = Start-Process independent/target/release/antariksa.exe -ArgumentList "--test-suggestions $root ht" -Wait -PassThru
             if ($suggest.ExitCode -ne 0) { throw "Native loopback autocomplete smoke failed" }
-            Write-Host "Rust renderer fetched Akshaya and suggestions over loopback, without WebView2"
+            $manifest = Invoke-RestMethod "$root/api/v1/services"
+            if (!($manifest.services | Where-Object { $_.id -eq 'mail' -and $_.state -eq 'private-cli' -and !$_.path })) { throw "Wrong workspace service manifest" }
+            $portal = Start-Process independent/target/release/antariksa.exe -ArgumentList "--test-url $root/services" -Wait -PassThru
+            if ($portal.ExitCode -ne 0) { throw "Service portal renderer smoke failed" }
+            $route = Invoke-RestMethod "$root/api/v1/route?from=1&to=3"
+            if ($route.distance_meters -ne 300) { throw "Starter routing fixture missing" }
+            Write-Host "Rust renderer fetched Akshaya services and suggestions over loopback, without WebView2"
           } finally {
             if (!$p.HasExited) { Stop-Process -Id $p.Id -Force }
             $p.WaitForExit()
@@ -86,17 +92,18 @@ jobs:
           Copy-Item independent/target/release/antariksa.exe package/Antariksa.exe
           Copy-Item engine/target/release/akshaya-search.exe,README.md,LICENSE,independent/assets/demo.html,engine/examples/documents.jsonl,engine/examples/listings.jsonl package
           Copy-Item engine/LICENSE package/AKSHAYA-LICENSE.txt
+          Copy-Item engine/examples/references.jsonl,engine/examples/news.xml,engine/examples/roads.jsonl,engine/examples/office-document.json,engine/examples/office-sheet.json,engine/examples/office-slides.json,engine/examples/mail-draft.json,engine/examples/mail-inbox.eml,engine/docs/office-mail.md,engine/docs/workspace.md package
           python tools/licenses.py independent/Cargo.toml package/THIRD_PARTY/Antariksa
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/licenses.py engine/Cargo.toml package/THIRD_PARTY/Akshaya
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Compress-Archive -Path package/* -DestinationPath Antariksa-0.7.0-windows-x64.zip -Force
-          (Get-FileHash Antariksa-0.7.0-windows-x64.zip -Algorithm SHA256).Hash + "  Antariksa-0.7.0-windows-x64.zip" | Set-Content -Encoding ascii SHA256SUMS.txt
+          Compress-Archive -Path package/* -DestinationPath Antariksa-0.8.0-windows-x64.zip -Force
+          (Get-FileHash Antariksa-0.8.0-windows-x64.zip -Algorithm SHA256).Hash + "  Antariksa-0.8.0-windows-x64.zip" | Set-Content -Encoding ascii SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: Antariksa-independent-0.7.0-windows-x64
+          name: Antariksa-independent-0.8.0-windows-x64
           path: |
-            Antariksa-0.7.0-windows-x64.zip
+            Antariksa-0.8.0-windows-x64.zip
             SHA256SUMS.txt
           if-no-files-found: error
       - name: Publish independent preview
@@ -105,10 +112,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view v0.7.0-preview --repo "${{ github.repository }}" 2>$null
+          gh release view v0.8.0-preview --repo "${{ github.repository }}" 2>$null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload v0.7.0-preview Antariksa-0.7.0-windows-x64.zip SHA256SUMS.txt --clobber --repo "${{ github.repository }}"
+            gh release upload v0.8.0-preview Antariksa-0.8.0-windows-x64.zip SHA256SUMS.txt --clobber --repo "${{ github.repository }}"
           } else {
-            gh release create v0.7.0-preview Antariksa-0.7.0-windows-x64.zip SHA256SUMS.txt --target "${{ github.sha }}" --prerelease --title "Antariksa 0.7.0 Slint native preview" --notes "Native Slint software-rendered Rust desktop, no Edge, WebView2, Chromium, WebKit or OpenGL requirement. Viewport-bounded document paint model, redesigned tabs, home and developer tools. HTML5 tree projection, bounded CSS cascade/flow layout, direct TLS, tabbed chrome, basic GET forms, developer tools and explicit Boa console in a time-limited child process. Akshaya 0.6.1 bundled with native loopback contextual autocomplete. Bounded same-origin PNG/JPEG rendering, a limited flex-row subset, percentage widths, line alignment, preserved preformatted whitespace, zoom, find navigation and cooperative cancellation. Not a standards-complete or security-audited browser; automatic website JavaScript and many CSS features are not supported." --repo "${{ github.repository }}"
+            gh release create v0.8.0-preview Antariksa-0.8.0-windows-x64.zip SHA256SUMS.txt --target "${{ github.sha }}" --prerelease --title "Antariksa 0.8.0 Slint native preview" --notes "Native Slint software-rendered Rust desktop, no Edge, WebView2, Chromium, WebKit or OpenGL requirement. Viewport-bounded document paint model, redesigned tabs, home and developer tools. HTML5 tree projection, bounded CSS cascade/flow layout, direct TLS, tabbed chrome, basic GET forms, developer tools and explicit Boa console in a time-limited child process. Akshaya 0.9.0 bundled with native loopback contextual autocomplete and direct service shortcuts. Fictional reference/news/route/listing starter data; office and mail are local CLI services, not browser-hosted productivity apps. Bounded same-origin PNG/JPEG rendering, a limited flex-row subset, percentage widths, line alignment, preserved preformatted whitespace, zoom, find navigation and cooperative cancellation. Not a standards-complete or security-audited browser; automatic website JavaScript and many CSS features are not supported." --repo "${{ github.repository }}"
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

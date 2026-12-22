@@ -17,6 +17,23 @@ pub fn resolve(base: &Url, reference: &str) -> Option<Url> {
     }
     http_url(base.join(reference).ok()?.as_str())
 }
+/// Native service shortcuts may target only the bundled loopback server and
+/// a fixed set of known read-only page paths.
+pub fn local_service_url(root: &str, service: &str) -> Option<String> {
+    let path = match service {
+        "services" => "/services", "tools" => "/tools", "reference" => "/reference",
+        "directions" => "/directions", "index" => "/index", "places" => "/places",
+        "shopping" => "/shopping", _ => return None,
+    };
+    let mut url = http_url(root)?;
+    if url.scheme() != "http" || url.host_str() != Some("127.0.0.1") || url.port().is_none() {
+        return None;
+    }
+    url.set_path(path);
+    url.set_query(None);
+    url.set_fragment(None);
+    Some(url.to_string())
+}
 pub fn address(input: &str, search: Option<&str>) -> Result<String, String> {
     let s = input.trim();
     if s.is_empty() {
@@ -60,6 +77,10 @@ mod tests {
     use super::*;
     #[test]
     fn url_and_search_policy() {
+        assert_eq!(local_service_url("http://127.0.0.1:3456","services").as_deref(),Some("http://127.0.0.1:3456/services"));
+        assert_eq!(local_service_url("http://127.0.0.1:3456/a?x=1#old","directions").as_deref(),Some("http://127.0.0.1:3456/directions"));
+        assert!(local_service_url("https://example.org","services").is_none());
+        assert!(local_service_url("http://127.0.0.1:3456","../admin").is_none());
         assert!(http_url("https://user:pass@example.org/").is_none());
         assert!(http_url("file:///tmp/a").is_none());
         assert_eq!(

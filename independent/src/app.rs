@@ -656,10 +656,7 @@ impl Browser {
         let url = match name {
             "demo" => Some(DEMO.into()),
             "example" => Some("https://example.org/".into()),
-            "index" | "places" | "shopping" => {
-                self.root.as_ref().map(|root| format!("{root}/{name}"))
-            }
-            _ => None,
+            _ => self.root.as_deref().and_then(|root| navigation::local_service_url(root, name)),
         };
         if let Some(url) = url {
             self.navigate(url, true, ui);

@@ -158,6 +158,7 @@ export component AppWindow inherits Window {
                     }
                 }
                 ChromeButton { label: "+"; enabled: root.can-new; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.new-tab(); } }
+                ChromeButton { label: "Services"; enabled: root.search-ready; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.quick-link("services"); } }
                 ChromeButton { label: "About"; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.about-open = !root.about-open; } }
             }
         }
@@ -279,6 +280,12 @@ export component AppWindow inherits Window {
                                     Button { text: "Search"; primary: true; clicked => { root.navigate(root.address); } }
                                 }
                                 HorizontalLayout { alignment: center; spacing: 8px;
+                                    Button { text: "Akṣaya services"; primary: true; enabled: root.search-ready; clicked => { root.quick-link("services"); } }
+                                    Button { text: "Utilities"; enabled: root.search-ready; clicked => { root.quick-link("tools"); } }
+                                    Button { text: "Reference"; enabled: root.search-ready; clicked => { root.quick-link("reference"); } }
+                                    Button { text: "Directions"; enabled: root.search-ready; clicked => { root.quick-link("directions"); } }
+                                }
+                                HorizontalLayout { alignment: center; spacing: 8px;
                                     Button { text: "Engine lab"; clicked => { root.quick-link("demo"); } }
                                     Button { text: "Index"; enabled: root.search-ready; clicked => { root.quick-link("index"); } }
                                     Button { text: "Places"; enabled: root.search-ready; clicked => { root.quick-link("places"); } }
@@ -328,7 +335,7 @@ export component AppWindow inherits Window {
                 ChromeButton { label: "−"; enabled: root.zoom-percent > 60; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.zoom(-1); } }
                 ChromeButton { label: root.zoom-percent + "%"; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.zoom(0); } }
                 ChromeButton { label: "+"; enabled: root.zoom-percent < 180; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.zoom(1); } }
-                Text { text: "0.7.0 preview"; color: root.muted; font-size: 11px; vertical-alignment: center; }
+                Text { text: "0.8.0 preview"; color: root.muted; font-size: 11px; vertical-alignment: center; }
             }
         }
     }
@@ -342,7 +349,7 @@ export component AppWindow inherits Window {
             TouchArea {}
             VerticalLayout {
                 padding: 20px; spacing: 12px;
-                Text { text: "Antarikṣa 0.7.0"; color: root.ink; font-size: 24px; font-weight: 700; }
+                Text { text: "Antarikṣa 0.8.0"; color: root.ink; font-size: 24px; font-weight: 700; }
                 Text { text: "Independent Rust document engine. Native Slint software-rendered desktop."; color: root.muted; wrap: word-wrap; }
                 AboutSlint {}
                 Rectangle { vertical-stretch: 1; }

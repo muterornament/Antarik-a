@@ -1,16 +1,18 @@
 # Antarikṣa
 
-**Independent Rust browser · Akṣaya Search · Experimental preview v0.7.0**
+**Independent Rust browser · Akṣaya Search · Experimental preview v0.8.0**
 
 Antarikṣa is being developed into an independent browser, rather than a shell around an existing web browser. The primary Windows package now builds the original Rust desktop application in `independent/`. It does not link to or embed Edge, WebView2, Chromium, Gecko, or WebKit. The legacy C++ compatibility browser remains available separately in the [v0.4 release](https://github.com/muterornament/Antarik-a/releases/tag/v0.4.0-preview).
 
 ## Download
 
-The new v0.7.0 prerelease is published by GitHub Actions only after Windows smoke tests pass. [Previous tested v0.6.0 preview](https://github.com/muterornament/Antarik-a/releases/tag/v0.6.0-preview).
+The new v0.8.0 prerelease is published by GitHub Actions only after Windows smoke tests pass. [Previous tested v0.7.0 preview](https://github.com/muterornament/Antarik-a/releases/tag/v0.7.0-preview).
 
-[Independent Windows x64 preview](https://github.com/muterornament/Antarik-a/releases/tag/v0.7.0-preview) · [Build status](https://github.com/muterornament/Antarik-a/actions/workflows/independent.yml)
+[Independent Windows x64 preview](https://github.com/muterornament/Antarik-a/releases/tag/v0.8.0-preview) · [Build status](https://github.com/muterornament/Antarik-a/actions/workflows/independent.yml)
 
 Extract the whole ZIP, then run **Antariksa.exe**. Akṣaya runs from the included search executable on a randomly assigned loopback port, with an ultra-profile starter index. Direct HTTP(S) navigation still works if the local engine is unavailable. Open **Engine lab** on the new tab page to test the independent document engine. F12 opens developer tools. Ctrl+F finds words; Ctrl+- and Ctrl++ change page zoom and Ctrl+0 resets it. Esc stops an in-progress navigation or closes local suggestions. Stop invalidates stale results and checks for cancellation between requests; an in-flight blocking read still ends at its request timeout.
+
+New in v0.8: the native tab bar and home page open the Akṣaya service catalogue directly. Utilities, reference and routing shortcuts are enabled only when the bundled loopback service is ready. A fresh install includes explicitly fictional reference, news, road graph and listing fixtures for offline testing. The existing database is never overwritten with demo data. The bundled engine has local CLI-only office and mail services; read `office-mail.md` in the package. No private workspace is exposed in the browser search server.
 
 ## What is implemented
 
@@ -24,7 +26,7 @@ Extract the whole ZIP, then run **Antariksa.exe**. Akṣaya runs from the includ
 | Forms | Native controls for simple same-origin GET forms, text/number/select and hidden fields; explicit user submission |
 | DevTools | Projected DOM tree, source preview, network summary and explicit JavaScript console |
 | JavaScript | Boa ECMAScript interpreter, in a fresh child process per evaluation with loop, stack and recursion limits and a three-second wall-clock timeout; no host bindings |
-| Search | Akṣaya 0.6.1 local process and starter SQLite index, native search/address routing and contextual suggestions, index dashboard, Places and Shopping |
+| Search | Akṣaya 0.9.0 local process and starter SQLite index, native search/address routing and contextual suggestions, index dashboard, Places, Shopping, service directory, utilities, references and directions |
 
 The GUI toolkit is **not a browser engine**; Antarikṣa's own Rust display list renders the document. Only the current tab retains a fetched document/layout. Inactive tabs keep bounded navigation metadata and reload on selection. One document worker, one debounced loopback autocomplete worker and one optional console worker run at a time. Slint receives only display-list commands within the visible viewport plus 256 logical pixels of overscan, capped at 4,096 items. Text measurements are cached for a single reflow (up to 2,048 entries). Up to six unique same-origin PNG/JPEG resources are fetched sequentially per page, with a 256 KiB wire limit per image, 1,024 px maximum dimension and 4 MiB total retained RGBA data. Repeated URLs share raster buffers; Slint caches its own painted image handles, so this is not a whole-process RAM cap. Cross-origin images, other formats and failed images display alt text. Limits are design budgets, not measured whole-browser RAM or a hard OS process sandbox.
 
