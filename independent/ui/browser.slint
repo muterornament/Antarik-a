@@ -1,5 +1,7 @@
-import { Button, LineEdit, ScrollView, ComboBox, AboutSlint, Palette } from "std-widgets.slint";
+import { CheckBox, TextEdit, Button, LineEdit, ScrollView, ComboBox, AboutSlint, Palette } from "std-widgets.slint";
 
+export struct DeskRow { key: string, heading: string, done: bool }
+export struct DeskFields { heading: string, body: string, sender: string, recipient: string, done: bool }
 export struct TabView { title: string, active: bool }
 export struct PaintItem {
     left: length, top: length, item-width: length, item-height: length,
@@ -40,6 +42,28 @@ export component AppWindow inherits Window {
     preferred-height: 800px;
     min-width: 760px;
     min-height: 520px;
+    in property <bool> desk-open;
+    in property <bool> desk-busy;
+    in property <string> desk-section: "note";
+    in property <string> desk-id;
+    in property <[DeskRow]> desk-rows;
+    in property <int> desk-page: 1;
+    in property <bool> desk-more;
+    in property <string> desk-message;
+    in property <DeskFields> desk-baseline;
+    in-out property <string> desk-title;
+    in-out property <string> desk-body;
+    in-out property <string> desk-sender;
+    in-out property <string> desk-recipient;
+    in-out property <bool> desk-done;
+    in-out property <string> desk-query;
+    in-out property <length> desk-scroll <=> desk-list.viewport-y;
+    out property <bool> desk-dirty: desk-title != desk-baseline.heading || desk-body != desk-baseline.body
+        || desk-sender != desk-baseline.sender || desk-recipient != desk-baseline.recipient
+        || desk-done != desk-baseline.done;
+    property <string> item-name: desk-section == "task" ? "task" : desk-section == "document" ? "document" : desk-section == "draft" ? "draft" : "note";
+    callback desk-action(string, string);
+
     in-out property <bool> dark: true;
     property <color> shell-bg: dark ? #131e20 : #e4ece9;
     property <color> panel: dark ? #1d2c2d : #f8fbfa;
@@ -102,6 +126,8 @@ export component AppWindow inherits Window {
     callback clear-console();
     public function focus-address() { address-box.focus(); address-box.select-all(); }
     public function shortcuts(event: KeyEvent) -> EventResult {
+        if root.desk-open { return reject; }
+        if event.modifiers.control && event.modifiers.shift && (event.text == "K" || event.text == "k") { root.desk-action("show", ""); return accept; }
         if event.text == Key.Escape && root.suggestions.length > 0 { root.dismiss-suggestions(); return accept; }
         if event.text == Key.Escape && root.loading { root.stop(); return accept; }
         if event.text == Key.F12 { root.tool-mode = root.tool-mode < 0 ? 0 : -1; return accept; }
@@ -122,6 +148,7 @@ export component AppWindow inherits Window {
     init => { Palette.color-scheme = ColorScheme.dark; }
     measure-probe := Text { visible: false; width: 1px; height: 1px; text: root.measure-word; font-size: root.measure-size; font-weight: 700; }
     scope := FocusScope {
+        visible: !root.desk-open; enabled: !root.desk-open;
         width: parent.width; height: parent.height;
         key-pressed(event) => { root.shortcuts(event) }
         VerticalLayout {
@@ -158,6 +185,7 @@ export component AppWindow inherits Window {
                     }
                 }
                 ChromeButton { label: "+"; enabled: root.can-new; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.new-tab(); } }
+                ChromeButton { label: "Workspace"; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.desk-action("show", ""); } }
                 ChromeButton { label: "Services"; enabled: root.search-ready; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.quick-link("services"); } }
                 ChromeButton { label: "About"; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.about-open = !root.about-open; } }
             }
@@ -335,10 +363,144 @@ export component AppWindow inherits Window {
                 ChromeButton { label: "−"; enabled: root.zoom-percent > 60; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.zoom(-1); } }
                 ChromeButton { label: root.zoom-percent + "%"; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.zoom(0); } }
                 ChromeButton { label: "+"; enabled: root.zoom-percent < 180; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.zoom(1); } }
-                Text { text: "0.8.0 preview"; color: root.muted; font-size: 11px; vertical-alignment: center; }
+                Text { text: "0.9.0 preview"; color: root.muted; font-size: 11px; vertical-alignment: center; }
             }
         }
     }
+    }
+    desk-pane := FocusScope {
+        width: root.width; height: root.height;
+        visible: root.desk-open; enabled: root.desk-open;
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.desk-action("hide", ""); return accept; }
+            if e.modifiers.control && (e.text == "s" || e.text == "S") && root.desk-dirty {
+                root.desk-action("save", ""); return accept;
+            }
+            return reject;
+        }
+        VerticalLayout {
+            padding: 14px; spacing: 12px;
+            HorizontalLayout {
+                spacing: 6px; height: 36px;
+                Text { text: "Workspace"; color: root.ink; font-size: 21px; font-weight: 700; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 1; }
+                for name[i] in ["Notes", "Tasks", "Documents", "Drafts"]: ChromeButton {
+                    property <string> section: i == 0 ? "note" : i == 1 ? "task" : i == 2 ? "document" : "draft";
+                    label: name; ink: root.ink; accent: root.accent; surface: root.hover-bg;
+                    enabled: !root.desk-busy;
+                    selected: root.desk-section == self.section;
+                    clicked => { root.desk-action("section", self.section); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Button { text: "Back to browser"; enabled: !root.desk-busy; clicked => { root.desk-action("hide", ""); } }
+            }
+            HorizontalLayout {
+                vertical-stretch: 1; spacing: 12px;
+                Rectangle {
+                    width: min(310px, root.width * 0.32); border-radius: 12px; background: root.panel;
+                    VerticalLayout {
+                        padding: 12px; spacing: 10px;
+                        HorizontalLayout {
+                            spacing: 5px;
+                            library-filter := LineEdit {
+                                horizontal-stretch: 1; min-width: 65px;
+                                text <=> root.desk-query;
+                                placeholder-text: "Search " + root.item-name + "s";
+                                enabled: !root.desk-busy;
+                                accepted => { root.desk-action("search", ""); }
+                            }
+                            Button { text: "Find"; enabled: !root.desk-busy; clicked => { root.desk-action("search", ""); } }
+                        }
+                        Rectangle {
+                            vertical-stretch: 1;
+                            if root.desk-rows.length == 0: Text {
+                                text: root.desk-busy ? "Loading…" : root.desk-query != "" ? "No matches" : "No saved " + root.item-name + "s";
+                                color: root.muted; horizontal-alignment: center; vertical-alignment: center;
+                            }
+                            desk-list := ScrollView {
+                                width: parent.width; height: parent.height;
+                                viewport-width: self.visible-width;
+                                viewport-height: max(self.visible-height, root.desk-rows.length * 45px);
+                                for row[i] in root.desk-rows: Rectangle {
+                                    y: i * 45px; height: 42px; width: parent.width;
+                                    border-radius: 7px;
+                                    background: row.key == root.desk-id ? root.accent : choose.has-hover || row-keys.has-focus ? root.hover-bg : transparent;
+                                    accessible-role: button; accessible-label: row.heading;
+                                    Text {
+                                        x: 11px; width: parent.width - 22px;
+                                        text: (root.desk-section == "task" ? (row.done ? "✓   " : "○   ") : "") + row.heading;
+                                        color: row.key == root.desk-id ? white : root.ink;
+                                        font-size: 14px; overflow: elide; vertical-alignment: center;
+                                    }
+                                    row-keys := FocusScope {
+                                        enabled: !root.desk-busy;
+                                        key-pressed(e) => {
+                                            if e.text == Key.Return || e.text == " " { root.desk-action("open", row.key); return accept; }
+                                            return reject;
+                                        }
+                                    }
+                                    choose := TouchArea {
+                                        enabled: !root.desk-busy; mouse-cursor: pointer;
+                                        clicked => { root.desk-action("open", row.key); }
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 5px;
+                            Button { text: "‹"; enabled: root.desk-page > 1 && !root.desk-busy; clicked => { root.desk-action("prev", ""); } }
+                            Text { text: "Page " + root.desk-page; color: root.muted; horizontal-alignment: center; vertical-alignment: center; horizontal-stretch: 1; }
+                            Button { text: "›"; enabled: root.desk-more && !root.desk-busy; clicked => { root.desk-action("next", ""); } }
+                        }
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1; border-radius: 12px; background: root.panel;
+                    VerticalLayout {
+                        padding: 16px; spacing: 10px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Button { text: "New " + root.item-name; enabled: !root.desk-busy; clicked => { root.desk-action("new", ""); } }
+                            if root.desk-section == "note": Button {
+                                text: "Clip page"; enabled: !root.desk-busy && root.has-page;
+                                clicked => { root.desk-action("clip", ""); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            Text { text: root.desk-busy ? "Working…" : root.desk-dirty ? "Unsaved" : root.desk-id != "" ? "Saved" : "";
+                                color: root.muted; vertical-alignment: center; }
+                        }
+                        if root.desk-section == "draft": HorizontalLayout {
+                            spacing: 6px;
+                            LineEdit { text <=> root.desk-sender; placeholder-text: "From address"; enabled: !root.desk-busy; }
+                            LineEdit { text <=> root.desk-recipient; placeholder-text: "To address"; enabled: !root.desk-busy; }
+                        }
+                        LineEdit {
+                            text <=> root.desk-title; enabled: !root.desk-busy;
+                            placeholder-text: root.desk-section == "draft" ? "Subject" : "Title";
+                        }
+                        if root.desk-section == "task": CheckBox { text: "Completed"; checked <=> root.desk-done; enabled: !root.desk-busy; }
+                        TextEdit {
+                            text <=> root.desk-body; enabled: !root.desk-busy;
+                            vertical-stretch: 1; wrap: word-wrap; accessible-label: root.item-name + " body";
+                        }
+                        Text {
+                            text: root.desk-message != "" ? root.desk-message :
+                                root.desk-section == "draft" ? "Local draft only. Saving does not send email." :
+                                root.desk-section == "document" ? "Each line becomes a paragraph. Up to 128 paragraphs." :
+                                "Stored on this device in an unencrypted database.";
+                            color: root.muted; wrap: word-wrap; font-size: 13px;
+                        }
+                        HorizontalLayout {
+                            spacing: 7px;
+                            Button { text: "Discard edits"; enabled: root.desk-dirty && !root.desk-busy; clicked => { root.desk-action("discard", ""); } }
+                            Rectangle { horizontal-stretch: 1; }
+                            if root.desk-id != "": Button { text: "Save a copy"; enabled: !root.desk-busy; clicked => { root.desk-action("copy", ""); } }
+                            Button { text: "Save"; primary: true; enabled: root.desk-dirty && !root.desk-busy; clicked => { root.desk-action("save", ""); } }
+                        }
+                    }
+                }
+            }
+        }
     }
     if root.about-open: Rectangle {
         background: #00000099;
@@ -349,7 +511,7 @@ export component AppWindow inherits Window {
             TouchArea {}
             VerticalLayout {
                 padding: 20px; spacing: 12px;
-                Text { text: "Antarikṣa 0.8.0"; color: root.ink; font-size: 24px; font-weight: 700; }
+                Text { text: "Antarikṣa 0.9.0"; color: root.ink; font-size: 24px; font-weight: 700; }
                 Text { text: "Independent Rust document engine. Native Slint software-rendered desktop."; color: root.muted; wrap: word-wrap; }
                 AboutSlint {}
                 Rectangle { vertical-stretch: 1; }

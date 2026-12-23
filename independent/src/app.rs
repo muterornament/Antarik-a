@@ -1,4 +1,5 @@
 //! Native Slint chrome; Antariksa owns navigation, HTML/CSS layout and display lists.
+mod desk;
 use antariksa::{
     document::{Element, Node},
     layout::{self, Command as Draw},
@@ -10,7 +11,6 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 slint::include_modules!();
 use std::{
     io::{BufRead, BufReader},
-    path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -73,12 +73,7 @@ fn search_start() -> Result<(Search, Receiver<Option<String>>), String> {
     if !exe.is_file() {
         return Err("Akṣaya binary not bundled. Direct browsing is available.".into());
     }
-    let base = std::env::var_os("LOCALAPPDATA")
-        .or_else(|| std::env::var_os("XDG_DATA_HOME"))
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/share")))
-        .ok_or("Data directory unavailable")?;
-    let data = base.join("AntariksaRust");
+    let data = antariksa::workspace::data_folder()?;
     std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
     let db = data.join("search.sqlite");
     let starter = dir.join("starter.sqlite");
@@ -124,6 +119,7 @@ fn search_start() -> Result<(Search, Receiver<Option<String>>), String> {
     Ok((Search { child }, rx))
 }
 pub struct Browser {
+    desk: desk::Desk,
     tabs: Vec<Tab>,
     active: usize,
     address: String,
@@ -168,6 +164,7 @@ impl Browser {
             Err(e) => (None, None, e),
         };
         Self {
+            desk: desk::Desk::default(),
             tabs: vec![Tab::new()],
             active: 0,
             address: String::new(),
@@ -337,7 +334,10 @@ impl Browser {
                 _ => {}
             }
         }
-        self.poll_suggestions(ui);
+        self.desk.poll(ui);
+        if !ui.get_desk_open() {
+            self.poll_suggestions(ui);
+        }
         if self.console_log.len() > 32 {
             self.console_log.drain(..self.console_log.len() - 32);
         }
@@ -901,6 +901,19 @@ pub fn run() -> Result<(), slint::PlatformError> {
             });
         }}
     }
+    bind!(on_desk_action, |b, u, action, key| {
+        b.desktop_action(&u, action.as_str(), key.as_str());
+    });
+    let weak = ui.as_weak();
+    ui.window().on_close_requested(move || {
+        if let Some(ui) = weak.upgrade() {
+            if ui.get_desk_open() && (ui.get_desk_dirty() || ui.get_desk_busy()) {
+                ui.set_desk_message("Finish saving or discard edits before closing.".into());
+                return slint::CloseRequestResponse::KeepWindowShown;
+            }
+        }
+        slint::CloseRequestResponse::HideWindow
+    });
     bind!(on_navigate, |b, u, s| {
         b.submit(s.as_str(), &u);
     });
@@ -1056,6 +1069,25 @@ mod tests {
             renderer.render(&mut pixels, 1000);
         }));
         assert_ne!(home_pixel, pixels[1000 * 350 + 10]);
+        ui.set_desk_open(true);
+        browser.desktop_action(&ui, "clip", "");
+        assert!(ui.get_desk_message().contains("HTTP"));
+        browser.page.as_mut().unwrap().url = "https://example.org/article?private=yes".into();
+        browser.desktop_action(&ui, "clip", "");
+        assert!(ui.get_desk_dirty());
+        assert!(ui.get_desk_body().starts_with("https://example.org/article\n"));
+        assert!(!ui.get_desk_body().contains("private=yes"));
+        browser.desktop_action(&ui, "hide", "");
+        assert!(ui.get_desk_open());
+        assert!(ui.get_desk_message().contains("discard"));
+        window.request_redraw();
+        assert!(window.draw_if_needed(|renderer| { renderer.render(&mut pixels, 1000); }));
+        browser.desktop_action(&ui, "discard", "");
+        assert!(!ui.get_desk_dirty());
+        browser.desktop_action(&ui, "hide", "");
+        assert!(!ui.get_desk_open());
+        window.request_redraw();
+        window.draw_if_needed(|renderer| { renderer.render(&mut pixels, 1000); });
         // Optional local screenshot, not written by CI.
         if let Some(path) = std::env::var_os("ANTARIKSA_SMOKE_PPM") {
             let mut out = std::fs::File::create(path).unwrap();
