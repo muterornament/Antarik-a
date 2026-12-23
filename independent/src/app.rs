@@ -1117,6 +1117,9 @@ mod tests {
             ["Cables","4","2","8"],["Total","","","44"]
         ]}));
         assert!(slint::Model::iter(&ui.get_grid_cells()).any(|c| c.selected && c.label.as_str() == "44"));
+        ui.set_desk_rows(model(vec![DeskRow {
+            key: "sample-sheet".into(), heading: "Workshop budget".into(), done: false,
+        }]));
         paint("sheet", &mut pixels);
         ui.set_cell_input("=D2-D3".into());
         assert!(ui.get_desk_dirty());
@@ -1142,10 +1145,16 @@ mod tests {
             ]}
         }));
         assert!(!ui.get_desk_dirty());
+        ui.set_desk_rows(model(vec![DeskRow {
+            key: "sample-deck".into(), heading: "Field guide".into(), done: false,
+        }]));
         paint("slides", &mut pixels);
         browser.office_action(&ui,"present",0);
         assert!(ui.get_presenting());
         paint("present", &mut pixels);
+        // The slide accent belongs at the left edge, never through the content.
+        assert_ne!(pixels[400 * 1000 + 30], pixels[400 * 1000 + 60]);
+        assert_eq!(pixels[400 * 1000 + 500], pixels[400 * 1000 + 600]);
         browser.office_action(&ui,"following",0);
         assert_eq!(ui.get_slide_heading().as_str(),"Offline workspace");
         browser.office_action(&ui,"finish",0);

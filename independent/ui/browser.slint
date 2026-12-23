@@ -390,7 +390,7 @@ export component AppWindow inherits Window {
                 ChromeButton { label: "−"; enabled: root.zoom-percent > 60; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.zoom(-1); } }
                 ChromeButton { label: root.zoom-percent + "%"; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.zoom(0); } }
                 ChromeButton { label: "+"; enabled: root.zoom-percent < 180; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.zoom(1); } }
-                Text { text: "0.10.0 preview"; color: root.muted; font-size: 11px; vertical-alignment: center; }
+                Text { text: "0.10.1 preview"; color: root.muted; font-size: 11px; vertical-alignment: center; }
             }
         }
     }
@@ -609,7 +609,7 @@ export component AppWindow inherits Window {
                         Text {
                             text: root.desk-message != "" ? root.desk-message :
                                 root.is-sheet ? (root.showing-values && root.cell-input == root.cell-original ? "Values shown. Select a cell to edit its formula." : "Select a cell, edit above, then press Enter or Calculate.") :
-                                root.is-deck ? "Use one line per bullet. Save to enable HTML export." :
+                                root.is-deck ? "Use one line per bullet. Up to 24 bullets per slide." :
                                 root.desk-section == "draft" ? "Local draft only. Saving does not send email." :
                                 root.desk-section == "document" ? "Each line becomes a paragraph. Up to 128 paragraphs." :
                                 "Stored on this device in an unencrypted database.";
@@ -649,7 +649,7 @@ export component AppWindow inherits Window {
                 }
                 Rectangle {
                     vertical-stretch: 1; background: root.panel; border-radius: 12px; clip: true;
-                    Rectangle { width: 8px; background: root.accent; }
+                    Rectangle { x: 0px; y: 0px; width: 8px; height: parent.height; background: root.accent; }
                     ScrollView {
                         x: 38px; y: 28px; width: parent.width - 76px; height: parent.height - 56px;
                         viewport-width: self.visible-width;
@@ -684,7 +684,7 @@ export component AppWindow inherits Window {
             TouchArea {}
             VerticalLayout {
                 padding: 20px; spacing: 12px;
-                Text { text: "Antarikṣa 0.10.0"; color: root.ink; font-size: 24px; font-weight: 700; }
+                Text { text: "Antarikṣa 0.10.1"; color: root.ink; font-size: 24px; font-weight: 700; }
                 Text { text: "Independent Rust document engine. Native Slint software-rendered desktop."; color: root.muted; wrap: word-wrap; }
                 AboutSlint {}
                 Rectangle { vertical-stretch: 1; }

@@ -111,13 +111,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/licenses.py engine/Cargo.toml package/THIRD_PARTY/Akshaya
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Compress-Archive -Path package/* -DestinationPath Antariksa-0.10.0-windows-x64.zip -Force
-          (Get-FileHash Antariksa-0.10.0-windows-x64.zip -Algorithm SHA256).Hash + "  Antariksa-0.10.0-windows-x64.zip" | Set-Content -Encoding ascii SHA256SUMS.txt
+          Compress-Archive -Path package/* -DestinationPath Antariksa-0.10.1-windows-x64.zip -Force
+          (Get-FileHash Antariksa-0.10.1-windows-x64.zip -Algorithm SHA256).Hash + "  Antariksa-0.10.1-windows-x64.zip" | Set-Content -Encoding ascii SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: Antariksa-independent-0.10.0-windows-x64
+          name: Antariksa-independent-0.10.1-windows-x64
           path: |
-            Antariksa-0.10.0-windows-x64.zip
+            Antariksa-0.10.1-windows-x64.zip
             SHA256SUMS.txt
           if-no-files-found: error
       - name: Publish independent preview
@@ -126,6 +126,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create v0.10.0-preview Antariksa-0.10.0-windows-x64.zip SHA256SUMS.txt --target "${{ github.sha }}" --prerelease --title "Antariksa 0.10.0 · Sheets and Slides" --notes "Extract the ZIP and run Antariksa.exe. Open Workspace for native Sheets and Slides. Calculate formulas, search cells and slide text, present a deck and export saved revisions to CSV or static HTML. Supports local Akshaya formats, without XLSX or PPTX compatibility. Bundles Akshaya 0.11.0. Personal data stays in an unencrypted SQLite file on this device. No email delivery or cloud sync. Experimental Rust engine with partial HTML and CSS support, no automatic website JavaScript." --repo "${{ github.repository }}"
+          gh release create v0.10.1-preview Antariksa-0.10.1-windows-x64.zip SHA256SUMS.txt --target "${{ github.sha }}" --prerelease --title "Antariksa 0.10.1 · Sheets and Slides" --notes "Extract the ZIP and run Antariksa.exe. Open Workspace for native Sheets and Slides. Calculate formulas, search cells and slide text, present a deck and export saved revisions to CSV or static HTML. Supports local Akshaya formats, without XLSX or PPTX compatibility. Bundles Akshaya 0.11.0. Personal data stays in an unencrypted SQLite file on this device. No email delivery or cloud sync. Experimental Rust engine with partial HTML and CSS support, no automatic website JavaScript." --repo "${{ github.repository }}"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          gh release view v0.10.0-preview --repo "${{ github.repository }}" --json url,assets --jq '{url,assets:[.assets[] | {url,size,digest}]}'
+          gh release view v0.10.1-preview --repo "${{ github.repository }}" --json url,assets --jq '{url,assets:[.assets[] | {url,size,digest}]}'

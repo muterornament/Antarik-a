@@ -1,14 +1,14 @@
 # Antarikṣa
 
-**Independent Rust browser · Akṣaya Search · Experimental preview v0.10.0**
+**Independent Rust browser · Akṣaya Search · Experimental preview v0.10.1**
 
 Antarikṣa is being developed into an independent browser, rather than a shell around an existing web browser. The primary Windows package now builds the original Rust desktop application in `independent/`. It does not link to or embed Edge, WebView2, Chromium, Gecko, or WebKit. The legacy C++ compatibility browser remains available separately in the [v0.4 release](https://github.com/muterornament/Antarik-a/releases/tag/v0.4.0-preview).
 
 ## Download
 
-The new v0.10.0 prerelease is published by GitHub Actions only after Windows smoke tests pass. [Previous tested v0.9.0 preview](https://github.com/muterornament/Antarik-a/releases/tag/v0.9.0-preview).
+The new v0.10.1 prerelease is published by GitHub Actions only after Windows smoke tests pass. [Previous tested v0.9.0 preview](https://github.com/muterornament/Antarik-a/releases/tag/v0.9.0-preview).
 
-[Independent Windows x64 preview](https://github.com/muterornament/Antarik-a/releases/tag/v0.10.0-preview) · [Build status](https://github.com/muterornament/Antarik-a/actions/workflows/independent.yml)
+[Independent Windows x64 preview](https://github.com/muterornament/Antarik-a/releases/tag/v0.10.1-preview) · [Build status](https://github.com/muterornament/Antarik-a/actions/workflows/independent.yml)
 
 Extract the whole ZIP, then run **Antariksa.exe**. Akṣaya runs from the included search executable on a randomly assigned loopback port, with an ultra-profile starter index. Direct HTTP(S) navigation still works if the local engine is unavailable. Open **Engine lab** on the new tab page to test the independent document engine. F12 opens developer tools. Ctrl+F finds words; Ctrl+- and Ctrl++ change page zoom and Ctrl+0 resets it. Esc stops an in-progress navigation or closes local suggestions. Stop invalidates stale results and checks for cancellation between requests; an in-flight blocking read still ends at its request timeout.
 
