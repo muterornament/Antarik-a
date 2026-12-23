@@ -26,7 +26,7 @@ pub fn request(input: Value) -> Result<Value, String> {
 
 fn exchange(exe: &Path, db: &Path, input: Value) -> Result<Value, String> {
     if !exe.is_file() {
-        return Err("Extract the complete package with the Akṣaya 0.10 executable.".into());
+        return Err("Extract the complete package with the Akṣaya 0.11 executable.".into());
     }
     let json = serde_json::to_vec(&input).map_err(|e| e.to_string())?;
     if json.len() > 512 * 1024 {
@@ -124,6 +124,29 @@ mod tests {
             opened["body"] = json!("Revised");
             assert_eq!(save(&opened).unwrap()["revision"], 2);
             assert!(save(&saved).unwrap_err().contains("Changed elsewhere"));
+        }
+        let cells = json!([["Offline","5"],["Total","=B1*3"]]);
+        let result = call(json!({"op":"calculate","cells":cells})).unwrap();
+        assert_eq!(result["values"][1][1], "15");
+        for (section, content, format, expected) in [
+            ("sheet", json!({"kind":"spreadsheet","cells":cells}), "csv", "15"),
+            ("deck", json!({"kind":"presentation","slides":[{"title":"Slide","bullets":["Offline"]}]}), "html", "<li>Offline</li>"),
+        ] {
+            let item = json!({"title":"Demo","section":section,"content":content});
+            let saved = call(json!({"op":"save","item":item})).unwrap();
+            let id = &saved["id"];
+            let opened = call(json!({"op":"open","section":section,"id":id})).unwrap();
+            assert_eq!(opened["content"],content);
+            let list = call(json!({"op":"list","section":section,"query":"offl"})).unwrap();
+            assert_eq!(list["items"][0]["id"],*id);
+            let export = json!({"op":"export","section":section,"id":id,"revision":1,"format":format});
+            let reply = call(export.clone()).unwrap();
+            let file = std::fs::read_to_string(reply["path"].as_str().unwrap()).unwrap();
+            assert!(file.contains(expected));
+            assert!(call(export).is_err());
+            let update = json!({"op":"save","item":opened});
+            assert_eq!(call(update.clone()).unwrap()["revision"],2);
+            assert!(call(update).unwrap_err().contains("Changed elsewhere"));
         }
         assert!(!dir.join("search.sqlite").exists());
         std::fs::remove_dir_all(dir).unwrap();

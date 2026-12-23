@@ -1,5 +1,8 @@
 import { CheckBox, TextEdit, Button, LineEdit, ScrollView, ComboBox, AboutSlint, Palette } from "std-widgets.slint";
 
+export struct GridCell {
+    row: int, col: int, index: int, header: bool, selected: bool, label: string, formula: bool, failed: bool,
+}
 export struct DeskRow { key: string, heading: string, done: bool }
 export struct DeskFields { heading: string, body: string, sender: string, recipient: string, done: bool }
 export struct TabView { title: string, active: bool }
@@ -42,6 +45,28 @@ export component AppWindow inherits Window {
     preferred-height: 800px;
     min-width: 760px;
     min-height: 520px;
+    in property <bool> office-modified;
+    in property <string> export-path;
+    in property <bool> presenting;
+    in property <[GridCell]> grid-cells;
+    in property <string> grid-range;
+    in property <int> row-base;
+    in property <int> col-base;
+    in property <bool> showing-values;
+    in property <string> cell-name;
+    in property <string> cell-original;
+    in-out property <string> cell-input;
+    in property <int> slide-count;
+    in property <int> slide-number;
+    in property <[string]> slide-points;
+    in property <string> original-heading;
+    in property <string> original-bullets;
+    in-out property <string> slide-heading;
+    in-out property <string> slide-body;
+    callback office-action(string, int);
+    property <bool> is-sheet: desk-section == "sheet";
+    property <bool> is-deck: desk-section == "deck";
+    property <bool> can-export: is-sheet || is-deck || desk-section == "document";
     in property <bool> desk-open;
     in property <bool> desk-busy;
     in property <string> desk-section: "note";
@@ -58,10 +83,12 @@ export component AppWindow inherits Window {
     in-out property <bool> desk-done;
     in-out property <string> desk-query;
     in-out property <length> desk-scroll <=> desk-list.viewport-y;
-    out property <bool> desk-dirty: desk-title != desk-baseline.heading || desk-body != desk-baseline.body
+    out property <bool> desk-dirty: office-modified || (is-sheet && cell-input != cell-original)
+        || (is-deck && (slide-heading != original-heading || slide-body != original-bullets))
+        || desk-title != desk-baseline.heading || desk-body != desk-baseline.body
         || desk-sender != desk-baseline.sender || desk-recipient != desk-baseline.recipient
         || desk-done != desk-baseline.done;
-    property <string> item-name: desk-section == "task" ? "task" : desk-section == "document" ? "document" : desk-section == "draft" ? "draft" : "note";
+    property <string> item-name: is-sheet ? "sheet" : is-deck ? "deck" : desk-section == "task" ? "task" : desk-section == "document" ? "document" : desk-section == "draft" ? "draft" : "note";
     callback desk-action(string, string);
 
     in-out property <bool> dark: true;
@@ -363,14 +390,14 @@ export component AppWindow inherits Window {
                 ChromeButton { label: "−"; enabled: root.zoom-percent > 60; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.zoom(-1); } }
                 ChromeButton { label: root.zoom-percent + "%"; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.zoom(0); } }
                 ChromeButton { label: "+"; enabled: root.zoom-percent < 180; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.zoom(1); } }
-                Text { text: "0.9.0 preview"; color: root.muted; font-size: 11px; vertical-alignment: center; }
+                Text { text: "0.10.0 preview"; color: root.muted; font-size: 11px; vertical-alignment: center; }
             }
         }
     }
     }
     desk-pane := FocusScope {
         width: root.width; height: root.height;
-        visible: root.desk-open; enabled: root.desk-open;
+        visible: root.desk-open && !root.presenting; enabled: root.desk-open && !root.presenting;
         key-pressed(e) => {
             if e.text == Key.Escape { root.desk-action("hide", ""); return accept; }
             if e.modifiers.control && (e.text == "s" || e.text == "S") && root.desk-dirty {
@@ -384,15 +411,15 @@ export component AppWindow inherits Window {
                 spacing: 6px; height: 36px;
                 Text { text: "Workspace"; color: root.ink; font-size: 21px; font-weight: 700; vertical-alignment: center; }
                 Rectangle { horizontal-stretch: 1; }
-                for name[i] in ["Notes", "Tasks", "Documents", "Drafts"]: ChromeButton {
-                    property <string> section: i == 0 ? "note" : i == 1 ? "task" : i == 2 ? "document" : "draft";
+                for name[i] in ["Notes", "Tasks", "Docs", "Sheets", "Slides", "Drafts"]: ChromeButton {
+                    property <string> section: i == 0 ? "note" : i == 1 ? "task" : i == 2 ? "document" : i == 3 ? "sheet" : i == 4 ? "deck" : "draft";
                     label: name; ink: root.ink; accent: root.accent; surface: root.hover-bg;
                     enabled: !root.desk-busy;
                     selected: root.desk-section == self.section;
                     clicked => { root.desk-action("section", self.section); }
                 }
                 Rectangle { horizontal-stretch: 1; }
-                Button { text: "Back to browser"; enabled: !root.desk-busy; clicked => { root.desk-action("hide", ""); } }
+                Button { text: "Browser"; enabled: !root.desk-busy; clicked => { root.desk-action("hide", ""); } }
             }
             HorizontalLayout {
                 vertical-stretch: 1; spacing: 12px;
@@ -461,6 +488,11 @@ export component AppWindow inherits Window {
                         HorizontalLayout {
                             spacing: 6px;
                             Button { text: "New " + root.item-name; enabled: !root.desk-busy; clicked => { root.desk-action("new", ""); } }
+                            if root.can-export: Button {
+                                text: root.is-sheet ? "Export CSV" : "Export HTML";
+                                enabled: !root.desk-busy && root.desk-id != "" && !root.desk-dirty;
+                                clicked => { root.desk-action("export", ""); }
+                            }
                             if root.desk-section == "note": Button {
                                 text: "Clip page"; enabled: !root.desk-busy && root.has-page;
                                 clicked => { root.desk-action("clip", ""); }
@@ -479,16 +511,112 @@ export component AppWindow inherits Window {
                             placeholder-text: root.desk-section == "draft" ? "Subject" : "Title";
                         }
                         if root.desk-section == "task": CheckBox { text: "Completed"; checked <=> root.desk-done; enabled: !root.desk-busy; }
-                        TextEdit {
+                        if root.is-sheet: VerticalLayout {
+                            vertical-stretch: 1; spacing: 6px;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Rectangle {
+                                    width: 54px; border-radius: 6px; background: root.accent;
+                                    Text { text: root.cell-name; color: white; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                }
+                                formula := LineEdit {
+                                    horizontal-stretch: 1; min-width: 90px; enabled: !root.desk-busy;
+                                    text <=> root.cell-input; placeholder-text: "Value or =SUM(A1:A3)";
+                                    accessible-label: "Edit " + root.cell-name;
+                                    accepted => { root.office-action("enter", 0); }
+                                }
+                                Button { text: "Calculate"; enabled: !root.desk-busy; clicked => { root.office-action("calculate", 0); } }
+                            }
+                            ScrollView {
+                                viewport-width: self.visible-width;
+                                viewport-height: max(9 * 31px, self.visible-height);
+                                vertical-stretch: 1;
+                                for cell in root.grid-cells: Rectangle {
+                                    property <length> cw: (parent.width - 38px) / 4;
+                                    x: cell.col == 0 ? 0px : 38px + (cell.col - 1) * self.cw;
+                                    y: cell.row * 31px;
+                                    width: cell.col == 0 ? 37px : self.cw - 1px;
+                                    height: 30px; clip: true;
+                                    background: cell.selected ? root.accent : cell.header || hit.has-hover || cell-keys.has-focus ? root.hover-bg : root.shell-bg;
+                                    accessible-role: button;
+                                    accessible-label: cell.label;
+                                    Text {
+                                        x: 6px; width: parent.width - 12px;
+                                        text: cell.selected && root.cell-input != root.cell-original ? root.cell-input : cell.label;
+                                        horizontal-alignment: cell.header ? center : left; vertical-alignment: center;
+                                        font-weight: cell.header || cell.selected ? 700 : 400;
+                                        font-size: 13px; overflow: elide;
+                                        color: cell.selected ? white : cell.failed ? (root.dark ? #ffc4b5 : #a12914)
+                                            : cell.formula ? (root.dark ? #83dfc5 : #176955) : cell.header ? root.muted : root.ink;
+                                    }
+                                    cell-keys := FocusScope {
+                                        enabled: !root.desk-busy && !cell.header;
+                                        key-pressed(e) => {
+                                            if e.text == Key.Return || e.text == " " {
+                                                root.office-action("select", cell.index); formula.focus(); formula.select-all(); return accept;
+                                            }
+                                            return reject;
+                                        }
+                                    }
+                                    hit := TouchArea {
+                                        enabled: !cell.header && !root.desk-busy; mouse-cursor: pointer;
+                                        clicked => { root.office-action("select", cell.index); formula.focus(); formula.select-all(); }
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                height: 34px; spacing: 4px;
+                                for direction[i] in ["←", "→", "↑", "↓"]: ChromeButton {
+                                    label: direction; ink: root.ink; accent: root.accent; surface: root.hover-bg;
+                                    enabled: !root.desk-busy && (i == 0 ? root.col-base > 0 : i == 1 ? root.col-base < 28 : i == 2 ? root.row-base > 0 : root.row-base < 120);
+                                    clicked => { root.office-action(i == 0 ? "left" : i == 1 ? "right" : i == 2 ? "up" : "down", 0); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                                Text { text: root.grid-range; color: root.muted; font-size: 13px; vertical-alignment: center; }
+                            }
+                        }
+                        if root.is-deck: VerticalLayout {
+                            vertical-stretch: 1; spacing: 8px;
+                            HorizontalLayout {
+                                spacing: 5px; height: 34px;
+                                ChromeButton { label: "‹"; ink: root.ink; accent: root.accent; surface: root.hover-bg;
+                                    enabled: !root.desk-busy && root.slide-number > 1; clicked => { root.office-action("previous", 0); } }
+                                Text { text: root.slide-number + " / " + root.slide-count; color: root.ink; vertical-alignment: center; font-size: 14px; }
+                                ChromeButton { label: "›"; ink: root.ink; accent: root.accent; surface: root.hover-bg;
+                                    enabled: !root.desk-busy && root.slide-number < root.slide-count; clicked => { root.office-action("following", 0); } }
+                                Rectangle { horizontal-stretch: 1; }
+                                Button { text: "Add"; enabled: !root.desk-busy && root.slide-count < 64; clicked => { root.office-action("add", 0); } }
+                                Button { text: "Duplicate"; enabled: !root.desk-busy && root.slide-count < 64; clicked => { root.office-action("duplicate", 0); } }
+                                Button { text: "Present"; enabled: !root.desk-busy; clicked => { root.office-action("present", 0); } }
+                            }
+                            LineEdit { text <=> root.slide-heading; placeholder-text: "Slide title"; enabled: !root.desk-busy; }
+                            TextEdit {
+                                text <=> root.slide-body; wrap: word-wrap; enabled: !root.desk-busy;
+                                accessible-label: "Slide bullets, one per line"; vertical-stretch: 1;
+                            }
+                            HorizontalLayout {
+                                spacing: 5px;
+                                Button { text: "Move left"; enabled: !root.desk-busy && root.slide-number > 1; clicked => { root.office-action("earlier", 0); } }
+                                Button { text: "Move right"; enabled: !root.desk-busy && root.slide-number < root.slide-count; clicked => { root.office-action("later", 0); } }
+                                Rectangle { horizontal-stretch: 1; }
+                                Button { text: "Remove slide"; enabled: !root.desk-busy && root.slide-count > 1; clicked => { root.office-action("remove", 0); } }
+                            }
+                        }
+                        if !root.is-sheet && !root.is-deck: TextEdit {
                             text <=> root.desk-body; enabled: !root.desk-busy;
                             vertical-stretch: 1; wrap: word-wrap; accessible-label: root.item-name + " body";
                         }
                         Text {
                             text: root.desk-message != "" ? root.desk-message :
+                                root.is-sheet ? (root.showing-values && root.cell-input == root.cell-original ? "Values shown. Select a cell to edit its formula." : "Select a cell, edit above, then press Enter or Calculate.") :
+                                root.is-deck ? "Use one line per bullet. Save to enable HTML export." :
                                 root.desk-section == "draft" ? "Local draft only. Saving does not send email." :
                                 root.desk-section == "document" ? "Each line becomes a paragraph. Up to 128 paragraphs." :
                                 "Stored on this device in an unencrypted database.";
                             color: root.muted; wrap: word-wrap; font-size: 13px;
+                        }
+                        if root.export-path != "" && !root.desk-dirty: LineEdit {
+                            text: root.export-path; read-only: true; accessible-label: "Saved export path";
                         }
                         HorizontalLayout {
                             spacing: 7px;
@@ -502,6 +630,51 @@ export component AppWindow inherits Window {
             }
         }
     }
+    if root.presenting: FocusScope {
+        width: root.width; height: root.height;
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.office-action("finish", 0); return accept; }
+            if e.text == Key.RightArrow || e.text == " " { root.office-action("following", 0); return accept; }
+            if e.text == Key.LeftArrow { root.office-action("previous", 0); return accept; }
+            return reject;
+        }
+        Rectangle {
+            background: root.shell-bg;
+            VerticalLayout {
+                padding: 26px; spacing: 16px;
+                HorizontalLayout {
+                    Text { text: root.desk-title; color: root.muted; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                    Button { text: "End presentation"; clicked => { root.office-action("finish", 0); } }
+                }
+                Rectangle {
+                    vertical-stretch: 1; background: root.panel; border-radius: 12px; clip: true;
+                    Rectangle { width: 8px; background: root.accent; }
+                    ScrollView {
+                        x: 38px; y: 28px; width: parent.width - 76px; height: parent.height - 56px;
+                        viewport-width: self.visible-width;
+                        VerticalLayout {
+                            spacing: 16px; alignment: start;
+                            Text { text: root.slide-heading; color: root.ink; font-weight: 700;
+                                wrap: word-wrap; font-size: min(48px, root.width * 0.046); }
+                            for point in root.slide-points: HorizontalLayout {
+                                spacing: 14px;
+                                Text { text: "•"; color: root.muted; vertical-alignment: top; font-size: min(30px, root.width * 0.028); }
+                                Text { text: point; color: root.ink; wrap: word-wrap; horizontal-stretch: 1;
+                                    font-size: min(30px, root.width * 0.028); }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 12px; alignment: center;
+                    Button { text: "Previous"; enabled: root.slide-number > 1; clicked => { root.office-action("previous", 0); } }
+                    Text { text: root.slide-number + " / " + root.slide-count; color: root.muted; vertical-alignment: center; }
+                    Button { text: "Next"; enabled: root.slide-number < root.slide-count; clicked => { root.office-action("following", 0); } }
+                }
+            }
+        }
+    }
     if root.about-open: Rectangle {
         background: #00000099;
         TouchArea { clicked => { root.about-open = false; } }
@@ -511,7 +684,7 @@ export component AppWindow inherits Window {
             TouchArea {}
             VerticalLayout {
                 padding: 20px; spacing: 12px;
-                Text { text: "Antarikṣa 0.9.0"; color: root.ink; font-size: 24px; font-weight: 700; }
+                Text { text: "Antarikṣa 0.10.0"; color: root.ink; font-size: 24px; font-weight: 700; }
                 Text { text: "Independent Rust document engine. Native Slint software-rendered desktop."; color: root.muted; wrap: word-wrap; }
                 AboutSlint {}
                 Rectangle { vertical-stretch: 1; }

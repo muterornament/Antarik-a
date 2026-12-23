@@ -1,21 +1,21 @@
 # Antarikṣa
 
-**Independent Rust browser · Akṣaya Search · Experimental preview v0.9.0**
+**Independent Rust browser · Akṣaya Search · Experimental preview v0.10.0**
 
 Antarikṣa is being developed into an independent browser, rather than a shell around an existing web browser. The primary Windows package now builds the original Rust desktop application in `independent/`. It does not link to or embed Edge, WebView2, Chromium, Gecko, or WebKit. The legacy C++ compatibility browser remains available separately in the [v0.4 release](https://github.com/muterornament/Antarik-a/releases/tag/v0.4.0-preview).
 
 ## Download
 
-The new v0.9.0 prerelease is published by GitHub Actions only after Windows smoke tests pass. [Previous tested v0.8.0 preview](https://github.com/muterornament/Antarik-a/releases/tag/v0.8.0-preview).
+The new v0.10.0 prerelease is published by GitHub Actions only after Windows smoke tests pass. [Previous tested v0.9.0 preview](https://github.com/muterornament/Antarik-a/releases/tag/v0.9.0-preview).
 
-[Independent Windows x64 preview](https://github.com/muterornament/Antarik-a/releases/tag/v0.9.0-preview) · [Build status](https://github.com/muterornament/Antarik-a/actions/workflows/independent.yml)
+[Independent Windows x64 preview](https://github.com/muterornament/Antarik-a/releases/tag/v0.10.0-preview) · [Build status](https://github.com/muterornament/Antarik-a/actions/workflows/independent.yml)
 
 Extract the whole ZIP, then run **Antariksa.exe**. Akṣaya runs from the included search executable on a randomly assigned loopback port, with an ultra-profile starter index. Direct HTTP(S) navigation still works if the local engine is unavailable. Open **Engine lab** on the new tab page to test the independent document engine. F12 opens developer tools. Ctrl+F finds words; Ctrl+- and Ctrl++ change page zoom and Ctrl+0 resets it. Esc stops an in-progress navigation or closes local suggestions. Stop invalidates stale results and checks for cancellation between requests; an in-flight blocking read still ends at its request timeout.
 
 ## Local workspace
 
 Open **Workspace** on the tab bar or press Ctrl+Shift+K. Choose Notes, Tasks,
-Documents or Drafts. Type a title and body, then choose **Save**. Select a
+Docs, Sheets, Slides or Drafts. Type a title and body, then choose **Save**. Select a
 saved item to edit it. **Find** searches the current section by word prefixes.
 Clear the query and run Find again to see all items, 24 per page.
 
@@ -23,7 +23,21 @@ Clear the query and run Find again to see all items, 24 per page.
   It removes the query and fragment from the source URL and adds up to 2 KiB of
   rendered text. Review the excerpt for private content before saving.
 * Tasks have a completion checkbox. Use the CLI for due times. Documents use
-  one paragraph per line. Slides and spreadsheets still use the Office CLI.
+  one paragraph per line and support static HTML export.
+* **Sheets** shows 8 rows and 4 columns per page. Select a cell and enter a
+  value or formula above the grid. Enter advances one row. Calculate updates
+  the displayed results. Editing switches the grid back to source values.
+  The page arrows cover A1 through AF128. Try 12 in A1, 3 in A2 and
+  `=SUM(A1:A2)` in A3. Saving preserves formulas. Export CSV writes results.
+* **Slides** uses a deck title, one heading per slide and one bullet per line.
+  Add, duplicate, reorder or remove slides before saving. Present starts a
+  local viewer with Previous, Next and End presentation controls. The editor
+  accepts up to 64 slides and 24 bullet lines per slide.
+* Search matches raw cells, slide text and titles. Exports require a saved,
+  unchanged revision and go to the Exports folder beside personal.sqlite.
+  The path is displayed after export. Existing files are never overwritten.
+  These are local Office formats. Use the CLI for JSON and multiline cells.
+  XLSX and PPTX import or export are not supported.
 * Drafts require a simple ASCII address in each address field and an ASCII
   subject. Saving stores the message locally. No email is sent.
 * If an item changes in another process, **Save a copy** keeps your edits under
@@ -52,7 +66,7 @@ The native tab bar and home page open the Akṣaya service catalogue directly. U
 | Forms | Native controls for simple same-origin GET forms, text/number/select and hidden fields; explicit user submission |
 | DevTools | Projected DOM tree, source preview, network summary and explicit JavaScript console |
 | JavaScript | Boa ECMAScript interpreter, in a fresh child process per evaluation with loop, stack and recursion limits and a three-second wall-clock timeout; no host bindings |
-| Search | Akṣaya 0.10.0 local process and starter SQLite index, native search/address routing and contextual suggestions, index dashboard, Places, Shopping, service directory, utilities, references and directions |
+| Search | Akṣaya 0.11.0 local process and starter SQLite index, native search/address routing and contextual suggestions, index dashboard, Places, Shopping, service directory, utilities, references and directions |
 
 The GUI toolkit is **not a browser engine**; Antarikṣa's own Rust display list renders the document. Only the current tab retains a fetched document/layout. Inactive tabs keep bounded navigation metadata and reload on selection. One document worker, one debounced loopback autocomplete worker and one optional console worker run at a time. Slint receives only display-list commands within the visible viewport plus 256 logical pixels of overscan, capped at 4,096 items. Text measurements are cached for a single reflow (up to 2,048 entries). Up to six unique same-origin PNG/JPEG resources are fetched sequentially per page, with a 256 KiB wire limit per image, 1,024 px maximum dimension and 4 MiB total retained RGBA data. Repeated URLs share raster buffers; Slint caches its own painted image handles, so this is not a whole-process RAM cap. Cross-origin images, other formats and failed images display alt text. Limits are design budgets, not measured whole-browser RAM or a hard OS process sandbox.
 

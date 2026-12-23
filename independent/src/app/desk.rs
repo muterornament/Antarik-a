@@ -1,14 +1,16 @@
+mod office;
 use super::{model, AppWindow, Browser, DeskFields, DeskRow, Draw};
 use antariksa::workspace;
 use serde_json::{json, Value};
 use slint::ModelRc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
-enum Operation { List, Open, Save }
+enum Operation { List, Open, Save, Calculate, Export }
 
 #[derive(Default)]
 pub(super) struct Desk {
     pending: Option<(Operation, Receiver<Result<Value, String>>)>,
+    office: office::Office,
     id: String,
     revision: i64,
     query: String,
@@ -36,7 +38,18 @@ impl Desk {
         }));
     }
 
-    fn fill(&mut self, ui: &AppWindow, item: &Value) {
+    #[cfg(test)]
+    pub(super) fn test_values(&mut self, ui: &AppWindow, data: Value) {
+        self.office.calculated(ui, data);
+    }
+
+    pub(super) fn fill(&mut self, ui: &AppWindow, item: &Value) {
+        self.office.load(ui, &item["content"]);
+        ui.set_export_path("".into());
+        self.update_fields(ui,item);
+    }
+
+    fn update_fields(&mut self, ui: &AppWindow, item: &Value) {
         self.id = string(item, "id");
         self.revision = item["revision"].as_i64().unwrap_or(0);
         let fields = DeskFields {
@@ -57,10 +70,10 @@ impl Desk {
     }
 
     fn section(&mut self, ui: &AppWindow, section: &str) {
+        ui.set_desk_section(section.into());
         self.fill(ui, &Value::Null);
         self.query.clear();
         self.offset = 0;
-        ui.set_desk_section(section.into());
         ui.set_desk_query("".into());
         ui.set_desk_rows(ModelRc::default());
         ui.set_desk_page(1);
@@ -98,20 +111,41 @@ impl Desk {
                 ui.set_desk_rows(model(rows));
                 ui.set_desk_scroll(0.);
             }
-            Operation::Open | Operation::Save => {
+            Operation::Open => {
                 self.fill(ui, &data);
-                if matches!(op, Operation::Save) {
-                    ui.set_desk_message(format!("Saved locally · revision {}", self.revision).into());
-                    self.query.clear();
-                    ui.set_desk_query("".into());
-                    self.list(ui, 0);
+                if let Some(request) = self.office.calculate(false) {
+                    self.start(ui, Operation::Calculate, request);
                 }
+            }
+            Operation::Save => {
+                self.update_fields(ui, &data);
+                self.office.saved(ui);
+                ui.set_export_path("".into());
+                ui.set_desk_message(format!("Saved locally · revision {}", self.revision).into());
+                self.query.clear();
+                ui.set_desk_query("".into());
+                self.list(ui, 0);
+            }
+            Operation::Calculate => self.office.calculated(ui, data),
+            Operation::Export => {
+                ui.set_export_path(string(&data, "path").into());
+                ui.set_desk_message("Export saved locally. Copy the path below.".into());
             }
         }
     }
 }
 
 impl Browser {
+    pub(super) fn office_action(&mut self, ui: &AppWindow, action: &str, index: i32) {
+        if self.desk.pending.is_some() { return; }
+        if !self.desk.office.action(ui, action, index) { return; }
+        if matches!(action, "calculate" | "enter") {
+            if let Some(request) = self.desk.office.calculate(action == "calculate") {
+                self.desk.start(ui, Operation::Calculate, request);
+            }
+        }
+    }
+
     pub(super) fn desktop_action(&mut self, ui: &AppWindow, action: &str, key: &str) {
         if self.desk.pending.is_some() { return; }
         if ui.get_desk_dirty() && !matches!(action, "save" | "copy" | "discard" | "search" | "prev" | "next") {
@@ -127,6 +161,7 @@ impl Browser {
                 self.desk.section(ui, "note");
             }
             "hide" => {
+                ui.set_desk_section("note".into());
                 self.desk.fill(ui, &Value::Null);
                 self.desk.query.clear();
                 ui.set_desk_query("".into());
@@ -134,7 +169,7 @@ impl Browser {
                 ui.set_desk_open(false);
                 ui.invoke_focus_address();
             }
-            "section" if matches!(key, "note" | "task" | "document" | "draft") => {
+            "section" if matches!(key, "note" | "task" | "document" | "draft" | "sheet" | "deck") => {
                 self.desk.section(ui, key);
             }
             "search" => {
@@ -147,7 +182,16 @@ impl Browser {
                 "op":"open", "section":ui.get_desk_section().as_str(), "id":key,
             })),
             "new" => self.desk.fill(ui, &Value::Null),
+            "export" if !self.desk.id.is_empty() => {
+                let section = ui.get_desk_section();
+                let format = if section.as_str() == "sheet" { "csv" } else { "html" };
+                self.desk.start(ui, Operation::Export, json!({
+                    "op":"export", "section":section.as_str(), "format":format,
+                    "id":self.desk.id, "revision": self.desk.revision,
+                }));
+            }
             "discard" => {
+                self.desk.office.discard(ui);
                 let old = ui.get_desk_baseline();
                 ui.set_desk_title(old.heading);
                 ui.set_desk_body(old.body);
@@ -172,8 +216,13 @@ impl Browser {
                 }
             }
             "save" | "copy" => {
+                if !self.desk.office.action(ui, "commit", 0) { return; }
+                if let Some(n) = self.desk.office.untitled_slide() {
+                    ui.set_desk_message(format!("Give slide {n} a title before saving.").into());
+                    return;
+                }
                 let copy = action == "copy";
-                let item = json!({
+                let mut item = json!({
                     "id":if copy { "" } else { self.desk.id.as_str() },
                     "revision":if copy { 0 } else { self.desk.revision },
                     "section":ui.get_desk_section().as_str(),
@@ -183,6 +232,7 @@ impl Browser {
                     "to":ui.get_desk_recipient().as_str(),
                     "done":ui.get_desk_done(),
                 });
+                if let Some(content) = self.desk.office.content() { item["content"] = content; }
                 self.desk.start(ui, Operation::Save, json!({"op":"save","item":item}));
             }
             _ => {}

@@ -901,6 +901,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
             });
         }}
     }
+    bind!(on_office_action, |b, u, action, index| {
+        b.office_action(&u, action.as_str(), index);
+    });
     bind!(on_desk_action, |b, u, action, key| {
         b.desktop_action(&u, action.as_str(), key.as_str());
     });
@@ -1083,6 +1086,84 @@ mod tests {
         window.request_redraw();
         assert!(window.draw_if_needed(|renderer| { renderer.render(&mut pixels, 1000); }));
         browser.desktop_action(&ui, "discard", "");
+        assert!(!ui.get_desk_dirty());
+        // Exercise the native controls and paint models without opening a personal database.
+        let paint = |name: &str, pixels: &mut [Rgb8Pixel]| {
+            window.request_redraw();
+            assert!(window.draw_if_needed(|renderer| { renderer.render(pixels, 1000); }));
+            if let Some(dir) = std::env::var_os("ANTARIKSA_PREVIEW_DIR") {
+                let path = std::path::PathBuf::from(dir);
+                std::fs::create_dir_all(&path).unwrap();
+                let bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.r,p.g,p.b]).collect();
+                image::save_buffer(path.join(format!("{name}.png")), &bytes, 1000, 720,
+                    image::ColorType::Rgb8).unwrap();
+            }
+        };
+        ui.set_desk_section("sheet".into());
+        browser.desk.fill(&ui, &serde_json::json!({
+            "title":"Workshop budget", "id":"sample-sheet", "revision":1,
+            "content":{"kind":"spreadsheet","cells":[
+                ["Item","Count","Rate","Cost"],["Boards","3","12","=B2*C2"],
+                ["Cables","4","2","=B3*C3"],["Total","","","=SUM(D2:D3)"]
+            ]}
+        }));
+        assert!(!ui.get_desk_dirty());
+        assert_eq!(slint::Model::row_count(&ui.get_grid_cells()), 45);
+        browser.office_action(&ui,"select",99);
+        assert_eq!(ui.get_cell_name().as_str(), "D4");
+        assert_eq!(ui.get_cell_input().as_str(), "=SUM(D2:D3)");
+        browser.desk.test_values(&ui,serde_json::json!({"values":[
+            ["Item","Count","Rate","Cost"],["Boards","3","12","36"],
+            ["Cables","4","2","8"],["Total","","","44"]
+        ]}));
+        assert!(slint::Model::iter(&ui.get_grid_cells()).any(|c| c.selected && c.label.as_str() == "44"));
+        paint("sheet", &mut pixels);
+        ui.set_cell_input("=D2-D3".into());
+        assert!(ui.get_desk_dirty());
+        browser.office_action(&ui, "select", 4095);
+        assert_eq!(ui.get_cell_name().as_str(), "AF128");
+        assert!(!ui.get_showing_values());
+        ui.set_cell_input("x".repeat(257).into());
+        browser.office_action(&ui, "select", 0);
+        assert_eq!(ui.get_cell_name().as_str(), "AF128");
+        ui.set_cell_input("final".into());
+        browser.office_action(&ui, "select", 99);
+        assert_eq!(ui.get_cell_input().as_str(), "=D2-D3");
+        browser.desktop_action(&ui, "discard", "");
+        assert!(!ui.get_desk_dirty());
+        assert_eq!(ui.get_cell_input().as_str(), "=SUM(D2:D3)");
+
+        ui.set_desk_section("deck".into());
+        browser.desk.fill(&ui, &serde_json::json!({
+            "title":"Field guide", "id":"sample-deck", "revision":2,
+            "content":{"kind":"presentation","slides":[
+                {"title":"Independent search","bullets":["Fetch public pages","Index the text","Rank matching results"]},
+                {"title":"Offline workspace","bullets":["Notes and tasks"]}
+            ]}
+        }));
+        assert!(!ui.get_desk_dirty());
+        paint("slides", &mut pixels);
+        browser.office_action(&ui,"present",0);
+        assert!(ui.get_presenting());
+        paint("present", &mut pixels);
+        browser.office_action(&ui,"following",0);
+        assert_eq!(ui.get_slide_heading().as_str(),"Offline workspace");
+        browser.office_action(&ui,"finish",0);
+        browser.office_action(&ui,"duplicate",0);
+        assert_eq!(ui.get_slide_count(),3);
+        ui.set_slide_heading("Reading list".into());
+        ui.set_slide_body("Collect\nRead".into());
+        browser.office_action(&ui,"earlier",0);
+        assert_eq!(ui.get_slide_number(),2);
+        assert_eq!(ui.get_slide_heading().as_str(),"Reading list");
+        browser.office_action(&ui,"remove",0);
+        assert_eq!(ui.get_slide_count(),2);
+        assert!(!ui.get_desk_dirty());
+        browser.office_action(&ui,"add",0);
+        browser.desktop_action(&ui,"save","");
+        assert!(ui.get_desk_message().contains("slide 3"));
+        browser.desktop_action(&ui,"discard","");
+        assert_eq!(ui.get_slide_count(),2);
         assert!(!ui.get_desk_dirty());
         browser.desktop_action(&ui, "hide", "");
         assert!(!ui.get_desk_open());

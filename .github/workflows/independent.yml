@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: muterornament/Ak-aya
-          ref: ff317652ddd0164dd60643a159ecadfc48735e38
+          ref: b8b92cf77f44cae642b68b1af6380627148a2df8
           path: engine
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
@@ -38,12 +38,19 @@ jobs:
       - name: Rust engine and native desktop tests (no WebView2)
         shell: pwsh
         run: |
+          $env:ANTARIKSA_PREVIEW_DIR = Join-Path $env:RUNNER_TEMP "office-previews"
           cargo test --manifest-path independent/Cargo.toml --release --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --manifest-path independent/Cargo.toml --release --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $p = Start-Process independent/target/release/antariksa.exe -ArgumentList '--self-test' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Independent display list and JavaScript subprocess test failed" }
+      - name: Native editor render checks
+        uses: actions/upload-artifact@v4
+        with:
+          name: office-previews
+          path: ${{ runner.temp }}/office-previews/*.png
+          if-no-files-found: error
       - name: Build bundled Akshaya
         shell: pwsh
         run: |
@@ -54,7 +61,7 @@ jobs:
           $db = Join-Path (Resolve-Path package) "starter.sqlite"
           cargo run --manifest-path engine/Cargo.toml --locked --release --example antariksa_starter -- "$db"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Round-trip all four native editors through the bundled binary
+      - name: Round-trip all six native editors through the bundled binary
         shell: pwsh
         run: |
           $env:AKSHAYA_TEST_EXE = (Resolve-Path engine/target/release/akshaya-search.exe).Path
@@ -77,7 +84,7 @@ jobs:
             }
             if (!$root) { throw "Akshaya endpoint not detected" }
             $health = Invoke-RestMethod "$root/health"
-            if ($health.version -ne '0.10.0' -or $health.indexed_pages -lt 8) { throw "Wrong engine or starter database" }
+            if ($health.version -ne '0.11.0' -or $health.indexed_pages -lt 8) { throw "Wrong engine or starter database" }
             $test = Start-Process independent/target/release/antariksa.exe -ArgumentList "--test-url $root/search?q=HTML" -Wait -PassThru
             if ($test.ExitCode -ne 0) { throw "Independent Rust HTTP/HTML smoke failed" }
             $suggest = Start-Process independent/target/release/antariksa.exe -ArgumentList "--test-suggestions $root ht" -Wait -PassThru
@@ -104,13 +111,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/licenses.py engine/Cargo.toml package/THIRD_PARTY/Akshaya
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Compress-Archive -Path package/* -DestinationPath Antariksa-0.9.0-windows-x64.zip -Force
-          (Get-FileHash Antariksa-0.9.0-windows-x64.zip -Algorithm SHA256).Hash + "  Antariksa-0.9.0-windows-x64.zip" | Set-Content -Encoding ascii SHA256SUMS.txt
+          Compress-Archive -Path package/* -DestinationPath Antariksa-0.10.0-windows-x64.zip -Force
+          (Get-FileHash Antariksa-0.10.0-windows-x64.zip -Algorithm SHA256).Hash + "  Antariksa-0.10.0-windows-x64.zip" | Set-Content -Encoding ascii SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: Antariksa-independent-0.9.0-windows-x64
+          name: Antariksa-independent-0.10.0-windows-x64
           path: |
-            Antariksa-0.9.0-windows-x64.zip
+            Antariksa-0.10.0-windows-x64.zip
             SHA256SUMS.txt
           if-no-files-found: error
       - name: Publish independent preview
@@ -119,6 +126,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create v0.9.0-preview Antariksa-0.9.0-windows-x64.zip SHA256SUMS.txt --target "${{ github.sha }}" --prerelease --title "Antariksa 0.9.0 · Local workspace" --notes "Extract the ZIP and run Antariksa.exe. Open Workspace to edit notes, tasks, plain documents and unsent drafts. Clip the active page into a note, search by prefix and recover from editing conflicts with Save a copy. Bundles Akshaya 0.10.0. Personal data stays in an unencrypted SQLite file on this device. No email delivery or cloud sync. Experimental Rust engine with partial HTML and CSS support, no automatic website JavaScript." --repo "${{ github.repository }}"
+          gh release create v0.10.0-preview Antariksa-0.10.0-windows-x64.zip SHA256SUMS.txt --target "${{ github.sha }}" --prerelease --title "Antariksa 0.10.0 · Sheets and Slides" --notes "Extract the ZIP and run Antariksa.exe. Open Workspace for native Sheets and Slides. Calculate formulas, search cells and slide text, present a deck and export saved revisions to CSV or static HTML. Supports local Akshaya formats, without XLSX or PPTX compatibility. Bundles Akshaya 0.11.0. Personal data stays in an unencrypted SQLite file on this device. No email delivery or cloud sync. Experimental Rust engine with partial HTML and CSS support, no automatic website JavaScript." --repo "${{ github.repository }}"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          gh release view v0.9.0-preview --repo "${{ github.repository }}" --json url,assets --jq '{url,assets:[.assets[] | {url,size,digest}]}'
+          gh release view v0.10.0-preview --repo "${{ github.repository }}" --json url,assets --jq '{url,assets:[.assets[] | {url,size,digest}]}'
