@@ -1,5 +1,8 @@
 import { CheckBox, TextEdit, Button, LineEdit, ScrollView, ComboBox, AboutSlint, Palette } from "std-widgets.slint";
 
+export struct ReadingRow {
+    key: string, heading: string, host: string, excerpt: string, starred: bool, finished: bool,
+}
 export struct GridCell {
     row: int, col: int, index: int, header: bool, selected: bool, label: string, formula: bool, failed: bool,
 }
@@ -45,6 +48,32 @@ export component AppWindow inherits Window {
     preferred-height: 800px;
     min-width: 760px;
     min-height: 520px;
+    in property <bool> reader-open;
+    in property <bool> reader-busy;
+    in property <[ReadingRow]> read-results;
+    in property <string> read-filter: "all";
+    in-out property <string> read-query;
+    in property <int> read-list-page: 1;
+    in property <bool> read-more;
+    in property <string> read-id;
+    in property <string> read-url;
+    in property <string> read-title;
+    in property <string> read-body;
+    in property <int> read-words;
+    in property <int> read-page: 1;
+    in property <int> read-pages;
+    in property <bool> read-clipped;
+    in property <bool> read-starred;
+    in property <bool> read-finished;
+    in property <bool> read-confirm;
+    in property <string> read-message;
+    in-out property <bool> read-focus;
+    in-out property <length> read-list-scroll <=> reading-list.viewport-y;
+    in-out property <length> read-scroll <=> reading-page.viewport-y;
+    property <length> reader-size: 18px;
+    property <bool> has-article: read-pages > 0;
+    property <bool> saved-article: read-id != "";
+    callback reader-action(string, string);
     in property <bool> office-modified;
     in property <string> export-path;
     in property <bool> presenting;
@@ -153,7 +182,8 @@ export component AppWindow inherits Window {
     callback clear-console();
     public function focus-address() { address-box.focus(); address-box.select-all(); }
     public function shortcuts(event: KeyEvent) -> EventResult {
-        if root.desk-open { return reject; }
+        if root.desk-open || root.reader-open { return reject; }
+        if event.modifiers.control && event.modifiers.shift && (event.text == "Y" || event.text == "y") { root.reader-action("show", ""); return accept; }
         if event.modifiers.control && event.modifiers.shift && (event.text == "K" || event.text == "k") { root.desk-action("show", ""); return accept; }
         if event.text == Key.Escape && root.suggestions.length > 0 { root.dismiss-suggestions(); return accept; }
         if event.text == Key.Escape && root.loading { root.stop(); return accept; }
@@ -175,7 +205,7 @@ export component AppWindow inherits Window {
     init => { Palette.color-scheme = ColorScheme.dark; }
     measure-probe := Text { visible: false; width: 1px; height: 1px; text: root.measure-word; font-size: root.measure-size; font-weight: 700; }
     scope := FocusScope {
-        visible: !root.desk-open; enabled: !root.desk-open;
+        visible: !root.desk-open && !root.reader-open; enabled: !root.desk-open && !root.reader-open;
         width: parent.width; height: parent.height;
         key-pressed(event) => { root.shortcuts(event) }
         VerticalLayout {
@@ -212,6 +242,7 @@ export component AppWindow inherits Window {
                     }
                 }
                 ChromeButton { label: "+"; enabled: root.can-new; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.new-tab(); } }
+                ChromeButton { label: "Reader"; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.reader-action("show", ""); } }
                 ChromeButton { label: "Workspace"; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.desk-action("show", ""); } }
                 ChromeButton { label: "Services"; enabled: root.search-ready; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.quick-link("services"); } }
                 ChromeButton { label: "About"; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.about-open = !root.about-open; } }
@@ -390,10 +421,184 @@ export component AppWindow inherits Window {
                 ChromeButton { label: "−"; enabled: root.zoom-percent > 60; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.zoom(-1); } }
                 ChromeButton { label: root.zoom-percent + "%"; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.zoom(0); } }
                 ChromeButton { label: "+"; enabled: root.zoom-percent < 180; ink: root.ink; surface: root.hover-bg; accent: root.accent; clicked => { root.zoom(1); } }
-                Text { text: "0.10.1 preview"; color: root.muted; font-size: 11px; vertical-alignment: center; }
+                Text { text: "0.11.0 preview"; color: root.muted; font-size: 11px; vertical-alignment: center; }
             }
         }
     }
+    }
+    reader-pane := FocusScope {
+        width: root.width; height: root.height;
+        visible: root.reader-open; enabled: root.reader-open;
+        key-pressed(e) => {
+            if e.text == Key.Escape {
+                if root.read-confirm { root.reader-action("cancel", ""); }
+                else if root.read-focus { root.read-focus = false; }
+                else { root.reader-action("hide", ""); }
+                return accept;
+            }
+            return reject;
+        }
+        VerticalLayout {
+            padding: 14px; spacing: 12px;
+            HorizontalLayout {
+                height: 36px; spacing: 6px;
+                Text { text: "Reader"; font-size: 22px; font-weight: 700; color: root.ink; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 1; }
+                ChromeButton { label: "Current page"; enabled: root.has-page && !root.reader-busy;
+                    ink: root.ink; accent: root.accent; surface: root.hover-bg;
+                    clicked => { root.reader-action("preview", ""); } }
+                ChromeButton { label: root.read-focus ? "Show list" : "Focus"; enabled: root.has-article;
+                    ink: root.ink; accent: root.accent; surface: root.hover-bg; selected: root.read-focus;
+                    clicked => { root.read-focus = !root.read-focus; } }
+                ChromeButton { label: "A−"; ink: root.ink; accent: root.accent; surface: root.hover-bg;
+                    enabled: root.reader-size > 14px; clicked => { root.reader-size -= 2px; } }
+                ChromeButton { label: "A+"; ink: root.ink; accent: root.accent; surface: root.hover-bg;
+                    enabled: root.reader-size < 28px; clicked => { root.reader-size += 2px; } }
+                Button { text: "Back to browser"; enabled: !root.reader-busy; clicked => { root.reader-action("hide", ""); } }
+            }
+            HorizontalLayout {
+                vertical-stretch: 1; spacing: 12px;
+                Rectangle {
+                    background: root.panel; border-radius: 12px;
+                    visible: !root.read-focus; clip: true;
+                    width: root.read-focus ? 0px : min(356px, max(260px, root.width * 0.33));
+                    VerticalLayout {
+                        padding: 12px; spacing: 9px;
+                        Text { text: "Reading list"; color: root.ink; font-size: 17px; font-weight: 700; }
+                        HorizontalLayout {
+                            spacing: 5px;
+                            LineEdit {
+                                text <=> root.read-query; placeholder-text: "Search saved text";
+                                enabled: !root.reader-busy; horizontal-stretch: 1; min-width: 80px;
+                                accepted => { root.reader-action("search", ""); }
+                            }
+                            Button { text: "Find"; enabled: !root.reader-busy; clicked => { root.reader-action("search", ""); } }
+                        }
+                        HorizontalLayout {
+                            height: 34px; spacing: 4px; alignment: start;
+                            for filter-name[i] in ["All", "Unread", "Starred"]: ChromeButton {
+                                property <string> filter-key: i == 0 ? "all" : i == 1 ? "unread" : "starred";
+                                label: filter-name; ink: root.ink; accent: root.accent; surface: root.hover-bg;
+                                selected: root.read-filter == self.filter-key; enabled: !root.reader-busy;
+                                clicked => { root.reader-action("filter", self.filter-key); }
+                            }
+                        }
+                        Rectangle {
+                            vertical-stretch: 1;
+                            if root.read-results.length == 0: Text {
+                                text: root.reader-busy ? "Loading…" : root.read-query != "" || root.read-filter != "all" ? "No matching pages" : "No saved pages yet";
+                                color: root.muted; font-size: 14px; horizontal-alignment: center; vertical-alignment: center;
+                            }
+                            reading-list := ScrollView {
+                                width: parent.width; height: parent.height;
+                                viewport-width: self.visible-width;
+                                viewport-height: max(self.visible-height, root.read-results.length * 102px);
+                                for row[i] in root.read-results: Rectangle {
+                                    property <bool> active: root.read-id == row.key;
+                                    y: i * 102px; width: parent.width; height: 98px; border-radius: 7px;
+                                    background: self.active ? root.hover-bg : choose.has-hover || select-keys.has-focus ? root.shell-bg : transparent;
+                                    accessible-role: button; accessible-label: row.heading;
+                                    if root.read-id == row.key: Rectangle { x: 0px; y: 10px; height: 78px; width: 3px; border-radius: 2px; background: root.dark ? #70ceb2 : root.accent; }
+                                    Text {
+                                        x: 12px; y: 9px; height: 17px; width: parent.width - 24px;
+                                        text: (row.starred ? "★  " : "") + row.host + (row.finished ? "   ·   Read" : "");
+                                        color: root.dark ? #9adbc5 : #24624d; font-size: 12px; overflow: elide;
+                                    }
+                                    Text {
+                                        x: 12px; y: 29px; height: 22px; width: parent.width - 24px;
+                                        text: row.heading; color: root.ink; font-size: 15px; font-weight: row.finished ? 400 : 700; overflow: elide;
+                                    }
+                                    Text {
+                                        x: 12px; y: 53px; height: 36px; width: parent.width - 24px;
+                                        text: row.excerpt; color: root.muted; font-size: 13px; wrap: word-wrap; overflow: elide; vertical-alignment: top;
+                                    }
+                                    select-keys := FocusScope {
+                                        enabled: !root.reader-busy;
+                                        key-pressed(e) => {
+                                            if e.text == Key.Return || e.text == " " { root.reader-action("open", row.key); return accept; }
+                                            return reject;
+                                        }
+                                    }
+                                    choose := TouchArea { enabled: !root.reader-busy; mouse-cursor: pointer;
+                                        clicked => { root.reader-action("open", row.key); } }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            Button { text: "‹"; enabled: root.read-list-page > 1 && !root.reader-busy; clicked => { root.reader-action("newer", ""); } }
+                            Text { text: "Page " + root.read-list-page; color: root.muted; horizontal-stretch: 1; horizontal-alignment: center; vertical-alignment: center; }
+                            Button { text: "›"; enabled: root.read-more && !root.reader-busy; clicked => { root.reader-action("older", ""); } }
+                        }
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1; border-radius: 12px; background: root.panel; clip: true;
+                    VerticalLayout {
+                        padding: 18px; spacing: 12px;
+                        if root.has-article: HorizontalLayout {
+                            spacing: 6px; height: 34px;
+                            if !root.saved-article: Button { text: "Save offline"; primary: true; enabled: !root.reader-busy;
+                                clicked => { root.reader-action("save", ""); } }
+                            if root.saved-article && !root.read-confirm: ChromeButton {
+                                label: root.read-starred ? "★ Starred" : "☆ Star";
+                                selected: root.read-starred; ink: root.ink; accent: root.accent; surface: root.hover-bg;
+                                enabled: !root.reader-busy; clicked => { root.reader-action("star", ""); }
+                            }
+                            if root.saved-article && !root.read-confirm: Button {
+                                text: root.read-finished ? "Mark unread" : "Mark read"; enabled: !root.reader-busy;
+                                clicked => { root.reader-action("finish", ""); }
+                            }
+                            if root.saved-article && !root.read-confirm: Button {
+                                text: "Open source"; enabled: !root.reader-busy; clicked => { root.reader-action("source", ""); }
+                            }
+                            if root.read-confirm: Text { text: "Delete this saved copy?"; color: root.ink; font-size: 14px; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            if root.read-confirm: Button { text: "Cancel"; clicked => { root.reader-action("cancel", ""); } }
+                            if root.saved-article: Button {
+                                text: root.read-confirm ? "Delete" : "Remove"; enabled: !root.reader-busy;
+                                clicked => { root.reader-action("remove", ""); }
+                            }
+                        }
+                        if root.has-article: Rectangle { height: 1px; background: root.hover-bg; }
+                        Rectangle {
+                            vertical-stretch: 1;
+                            if !root.has-article: VerticalLayout {
+                                padding: 20px; spacing: 12px; alignment: center;
+                                Text { text: "Read offline"; color: root.ink; font-size: 26px; font-weight: 700; horizontal-alignment: center; }
+                                Text { text: "Select a saved article, or open a web page and choose Reader to save its text.";
+                                    color: root.muted; font-size: 15px; wrap: word-wrap; horizontal-alignment: center; }
+                            }
+                            reading-page := ScrollView {
+                                visible: root.has-article; width: min(parent.width, 760px); height: parent.height;
+                                x: (parent.width - self.width) / 2;
+                                viewport-width: self.visible-width;
+                                VerticalLayout {
+                                    padding-left: 8px; padding-right: 8px; spacing: 14px; alignment: start;
+                                    Text { text: root.read-url; color: root.dark ? #9adbc5 : #24624d; font-size: 13px; overflow: elide; }
+                                    Text { text: root.read-title; color: root.ink; font-size: root.reader-size + 10px; font-weight: 700; wrap: word-wrap; }
+                                    Text {
+                                        text: root.read-words + " words" + (root.read-clipped ? "   ·   Partial text" : "") + (root.saved-article ? "   ·   Offline copy" : "   ·   Preview");
+                                        color: root.muted; font-size: 13px; wrap: word-wrap;
+                                    }
+                                    Text { text: root.read-body; color: root.ink; font-size: root.reader-size; wrap: word-wrap; }
+                                }
+                            }
+                        }
+                        if root.read-pages > 1: HorizontalLayout {
+                            spacing: 8px; alignment: center;
+                            Button { text: "Previous"; enabled: root.read-page > 1 && !root.reader-busy; clicked => { root.reader-action("previous", ""); } }
+                            Text { text: root.read-page + " / " + root.read-pages; color: root.muted; vertical-alignment: center; }
+                            Button { text: "Next"; enabled: root.read-page < root.read-pages && !root.reader-busy; clicked => { root.reader-action("next", ""); } }
+                        }
+                        if root.read-message != "" || !root.saved-article: Text {
+                            text: root.read-message != "" ? root.read-message : "Saved text is unencrypted. Source links omit the query and fragment.";
+                            color: root.muted; font-size: 13px; wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
     }
     desk-pane := FocusScope {
         width: root.width; height: root.height;
@@ -684,7 +889,7 @@ export component AppWindow inherits Window {
             TouchArea {}
             VerticalLayout {
                 padding: 20px; spacing: 12px;
-                Text { text: "Antarikṣa 0.10.1"; color: root.ink; font-size: 24px; font-weight: 700; }
+                Text { text: "Antarikṣa 0.11.0"; color: root.ink; font-size: 24px; font-weight: 700; }
                 Text { text: "Independent Rust document engine. Native Slint software-rendered desktop."; color: root.muted; wrap: word-wrap; }
                 AboutSlint {}
                 Rectangle { vertical-stretch: 1; }

@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: muterornament/Ak-aya
-          ref: b8b92cf77f44cae642b68b1af6380627148a2df8
+          ref: fcbdf0118e9de215f48c221371ede1807ec3ff6f
           path: engine
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
@@ -38,18 +38,18 @@ jobs:
       - name: Rust engine and native desktop tests (no WebView2)
         shell: pwsh
         run: |
-          $env:ANTARIKSA_PREVIEW_DIR = Join-Path $env:RUNNER_TEMP "office-previews"
+          $env:ANTARIKSA_PREVIEW_DIR = Join-Path $env:RUNNER_TEMP "native-previews"
           cargo test --manifest-path independent/Cargo.toml --release --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --manifest-path independent/Cargo.toml --release --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $p = Start-Process independent/target/release/antariksa.exe -ArgumentList '--self-test' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Independent display list and JavaScript subprocess test failed" }
-      - name: Native editor render checks
+      - name: Native Reader and editor render checks
         uses: actions/upload-artifact@v4
         with:
-          name: office-previews
-          path: ${{ runner.temp }}/office-previews/*.png
+          name: native-previews
+          path: ${{ runner.temp }}/native-previews/*.png
           if-no-files-found: error
       - name: Build bundled Akshaya
         shell: pwsh
@@ -61,7 +61,7 @@ jobs:
           $db = Join-Path (Resolve-Path package) "starter.sqlite"
           cargo run --manifest-path engine/Cargo.toml --locked --release --example antariksa_starter -- "$db"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Round-trip all six native editors through the bundled binary
+      - name: Round-trip Reader and all six native editors through the bundled binary
         shell: pwsh
         run: |
           $env:AKSHAYA_TEST_EXE = (Resolve-Path engine/target/release/akshaya-search.exe).Path
@@ -84,13 +84,14 @@ jobs:
             }
             if (!$root) { throw "Akshaya endpoint not detected" }
             $health = Invoke-RestMethod "$root/health"
-            if ($health.version -ne '0.11.0' -or $health.indexed_pages -lt 8) { throw "Wrong engine or starter database" }
+            if ($health.version -ne '0.12.0' -or $health.indexed_pages -lt 8) { throw "Wrong engine or starter database" }
             $test = Start-Process independent/target/release/antariksa.exe -ArgumentList "--test-url $root/search?q=HTML" -Wait -PassThru
             if ($test.ExitCode -ne 0) { throw "Independent Rust HTTP/HTML smoke failed" }
             $suggest = Start-Process independent/target/release/antariksa.exe -ArgumentList "--test-suggestions $root ht" -Wait -PassThru
             if ($suggest.ExitCode -ne 0) { throw "Native loopback autocomplete smoke failed" }
             $manifest = Invoke-RestMethod "$root/api/v1/services"
             if (!($manifest.services | Where-Object { $_.id -eq 'mail' -and $_.state -eq 'private-cli' -and !$_.path })) { throw "Wrong workspace service manifest" }
+            if (!($manifest.services | Where-Object { $_.id -eq 'reading' -and $_.state -eq 'private-cli' -and !$_.path -and !$_.api })) { throw "Reading list must stay local" }
             $portal = Start-Process independent/target/release/antariksa.exe -ArgumentList "--test-url $root/services" -Wait -PassThru
             if ($portal.ExitCode -ne 0) { throw "Service portal renderer smoke failed" }
             $route = Invoke-RestMethod "$root/api/v1/route?from=1&to=3"
@@ -111,13 +112,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/licenses.py engine/Cargo.toml package/THIRD_PARTY/Akshaya
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Compress-Archive -Path package/* -DestinationPath Antariksa-0.10.1-windows-x64.zip -Force
-          (Get-FileHash Antariksa-0.10.1-windows-x64.zip -Algorithm SHA256).Hash + "  Antariksa-0.10.1-windows-x64.zip" | Set-Content -Encoding ascii SHA256SUMS.txt
+          Compress-Archive -Path package/* -DestinationPath Antariksa-0.11.0-windows-x64.zip -Force
+          (Get-FileHash Antariksa-0.11.0-windows-x64.zip -Algorithm SHA256).Hash + "  Antariksa-0.11.0-windows-x64.zip" | Set-Content -Encoding ascii SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: Antariksa-independent-0.10.1-windows-x64
+          name: Antariksa-independent-0.11.0-windows-x64
           path: |
-            Antariksa-0.10.1-windows-x64.zip
+            Antariksa-0.11.0-windows-x64.zip
             SHA256SUMS.txt
           if-no-files-found: error
       - name: Publish independent preview
@@ -126,6 +127,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create v0.10.1-preview Antariksa-0.10.1-windows-x64.zip SHA256SUMS.txt --target "${{ github.sha }}" --prerelease --title "Antariksa 0.10.1 · Sheets and Slides" --notes "Extract the ZIP and run Antariksa.exe. Open Workspace for native Sheets and Slides. Calculate formulas, search cells and slide text, present a deck and export saved revisions to CSV or static HTML. Supports local Akshaya formats, without XLSX or PPTX compatibility. Bundles Akshaya 0.11.0. Personal data stays in an unencrypted SQLite file on this device. No email delivery or cloud sync. Experimental Rust engine with partial HTML and CSS support, no automatic website JavaScript." --repo "${{ github.repository }}"
+          gh release create v0.11.0-preview Antariksa-0.11.0-windows-x64.zip SHA256SUMS.txt --target "${{ github.sha }}" --prerelease --title "Antariksa 0.11.0 · Offline Reader" --notes "Extract the ZIP and run Antariksa.exe. Open Reader to preview the current page, save a text copy, search offline and manage starred or unread articles. Saved source URLs omit queries and fragments. Bundles Akshaya 0.12.0. Personal data stays in an unencrypted SQLite file on this device. No email delivery or cloud sync. Experimental Rust engine with partial HTML and CSS support, no automatic website JavaScript." --repo "${{ github.repository }}"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          gh release view v0.10.1-preview --repo "${{ github.repository }}" --json url,assets --jq '{url,assets:[.assets[] | {url,size,digest}]}'
+          gh release view v0.11.0-preview --repo "${{ github.repository }}" --json url,assets --jq '{url,assets:[.assets[] | {url,size,digest}]}'

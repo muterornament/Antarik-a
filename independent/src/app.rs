@@ -1,5 +1,6 @@
 //! Native Slint chrome; Antariksa owns navigation, HTML/CSS layout and display lists.
 mod desk;
+mod reader;
 use antariksa::{
     document::{Element, Node},
     layout::{self, Command as Draw},
@@ -120,6 +121,7 @@ fn search_start() -> Result<(Search, Receiver<Option<String>>), String> {
 }
 pub struct Browser {
     desk: desk::Desk,
+    reader: reader::Reader,
     tabs: Vec<Tab>,
     active: usize,
     address: String,
@@ -165,6 +167,7 @@ impl Browser {
         };
         Self {
             desk: desk::Desk::default(),
+            reader: reader::Reader::default(),
             tabs: vec![Tab::new()],
             active: 0,
             address: String::new(),
@@ -335,7 +338,8 @@ impl Browser {
             }
         }
         self.desk.poll(ui);
-        if !ui.get_desk_open() {
+        self.reader.poll(ui);
+        if !ui.get_desk_open() && !ui.get_reader_open() {
             self.poll_suggestions(ui);
         }
         if self.console_log.len() > 32 {
@@ -901,6 +905,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
             });
         }}
     }
+    bind!(on_reader_action, |b,u,action,key| {
+        b.reader_action(&u,action.as_str(),key.as_str());
+    });
     bind!(on_office_action, |b, u, action, index| {
         b.office_action(&u, action.as_str(), index);
     });
@@ -910,6 +917,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
     let weak = ui.as_weak();
     ui.window().on_close_requested(move || {
         if let Some(ui) = weak.upgrade() {
+            if ui.get_reader_busy() {
+                ui.set_read_message("Please wait for the reading list operation to finish.".into());
+                return slint::CloseRequestResponse::KeepWindowShown;
+            }
             if ui.get_desk_open() && (ui.get_desk_dirty() || ui.get_desk_busy()) {
                 ui.set_desk_message("Finish saving or discard edits before closing.".into());
                 return slint::CloseRequestResponse::KeepWindowShown;
@@ -1176,6 +1187,41 @@ mod tests {
         assert!(!ui.get_desk_dirty());
         browser.desktop_action(&ui, "hide", "");
         assert!(!ui.get_desk_open());
+        ui.set_reader_open(true);
+        let example = serde_json::json!({"id":2, "revision":1, "starred":true});
+        let copy = antariksa::reading::Article {
+            source: "https://field.example.org/sky".into(),
+            title: "Finding your way around the night sky".into(),
+            body: "Give your eyes a few minutes to adjust. From a dark corner of the garden, look for the brightest stars first. A familiar pattern makes a useful starting point.\n\nThe three stars in Orion’s belt form a short, almost straight line. Follow that line in one direction to find Sirius. In the other direction, it points toward the bright orange star Aldebaran.\n\nSketch the pattern you see, then return an hour later. The stars will have moved across the sky together.".into(),
+            clipped: false,
+        };
+        browser.reader.display(&ui, Some(copy), &example);
+        browser.reader.results(&ui, &serde_json::json!({"items":[
+            {"id":3,"title":"Inside a seed library","host":"garden.example.org","snippet":"A paper envelope is enough to keep a small batch of seeds together."},
+            {"id":2,"title":"Finding your way around the night sky","host":"field.example.org","snippet":"Give your eyes a few minutes to adjust. From a dark corner of the garden…","starred":true},
+            {"id":1,"title":"Mapping the river on foot","host":"walks.example.org","snippet":"The first bend in the river comes just beyond the old stone bridge.","finished":true}
+        ]}));
+        assert_eq!(slint::Model::row_count(&ui.get_read_results()), 3);
+        assert!(ui.get_read_starred());
+        paint("reader", &mut pixels);
+        browser.reader_action(&ui, "remove", "");
+        assert!(ui.get_read_confirm());
+        browser.reader_action(&ui, "cancel", "");
+        assert!(!ui.get_read_confirm());
+        let long = antariksa::reading::Article {
+            source: "https://docs.example.org/".into(), title: "Unicode test".into(),
+            body: "வணக்கம் ".repeat(600), clipped: true,
+        };
+        browser.reader.display(&ui, Some(long), &serde_json::Value::Null);
+        assert!(ui.get_read_pages() > 1 && ui.get_read_clipped());
+        browser.reader_action(&ui, "next", "");
+        assert_eq!(ui.get_read_page(),2);
+        ui.set_read_focus(true);
+        window.request_redraw();
+        assert!(window.draw_if_needed(|renderer| { renderer.render(&mut pixels, 1000); }));
+        browser.reader_action(&ui, "hide", "");
+        assert!(!ui.get_reader_open() && ui.get_read_body().is_empty());
+        assert_eq!(slint::Model::row_count(&ui.get_read_results()), 0);
         window.request_redraw();
         window.draw_if_needed(|renderer| { renderer.render(&mut pixels, 1000); });
         // Optional local screenshot, not written by CI.

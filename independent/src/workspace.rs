@@ -26,7 +26,7 @@ pub fn request(input: Value) -> Result<Value, String> {
 
 fn exchange(exe: &Path, db: &Path, input: Value) -> Result<Value, String> {
     if !exe.is_file() {
-        return Err("Extract the complete package with the Akṣaya 0.11 executable.".into());
+        return Err("Extract the complete package with the Akṣaya 0.12 executable.".into());
     }
     let json = serde_json::to_vec(&input).map_err(|e| e.to_string())?;
     if json.len() > 512 * 1024 {
@@ -148,6 +148,24 @@ mod tests {
             assert_eq!(call(update.clone()).unwrap()["revision"],2);
             assert!(call(update).unwrap_err().contains("Changed elsewhere"));
         }
+        let read = |request:Value| call(json!({"op":"reading","request":request}));
+        let save = json!({"action":"save","title":"Offline guide",
+            "source":"https://docs.example.org/reader?private=yes#section",
+            "body":"வணக்கம்! Rust memory safety and reference counting."});
+        let article = read(save.clone()).unwrap();
+        assert_eq!(article["source"], "https://docs.example.org/reader");
+        let id = &article["id"];
+        let hits = read(json!({"action":"list","query":"site:example.org \"memory safety\""})).unwrap();
+        assert_eq!(hits["items"][0]["id"], *id);
+        assert!(hits["items"][0].get("body").is_none());
+        let mark = json!({"action":"mark","id":id,"revision":1,"starred":true,"finished":true});
+        assert_eq!(read(mark.clone()).unwrap()["revision"],2);
+        assert!(read(mark).is_err());
+        assert_eq!(read(save).unwrap()["duplicate"],true);
+        let open = json!({"action":"open","id":id});
+        assert_eq!(read(open.clone()).unwrap()["body"],article["body"]);
+        read(json!({"action":"remove","id":id,"revision":2})).unwrap();
+        assert!(read(open).is_err());
         assert!(!dir.join("search.sqlite").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
