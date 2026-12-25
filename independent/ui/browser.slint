@@ -461,7 +461,10 @@ export component AppWindow inherits Window {
                 Rectangle {
                     background: root.panel; border-radius: 12px;
                     visible: !root.read-focus; clip: true;
-                    width: root.read-focus ? 0px : min(356px, max(260px, root.width * 0.33));
+                    min-width: root.read-focus ? 0px : 256px;
+                    preferred-width: root.read-focus ? 0px : 308px;
+                    max-width: root.read-focus ? 0px : 356px;
+                    horizontal-stretch: 0.5;
                     VerticalLayout {
                         padding: 12px; spacing: 9px;
                         Text { text: "Reading list"; color: root.ink; font-size: 17px; font-weight: 700; }
@@ -496,7 +499,7 @@ export component AppWindow inherits Window {
                                 for row[i] in root.read-results: Rectangle {
                                     property <bool> active: root.read-id == row.key;
                                     y: i * 102px; width: parent.width; height: 98px; border-radius: 7px;
-                                    background: self.active ? root.hover-bg : choose.has-hover || select-keys.has-focus ? root.shell-bg : transparent;
+                                    background: self.active ? root.hover-bg : article-hit.has-hover || select-keys.has-focus ? root.shell-bg : transparent;
                                     accessible-role: button; accessible-label: row.heading;
                                     if root.read-id == row.key: Rectangle { x: 0px; y: 10px; height: 78px; width: 3px; border-radius: 2px; background: root.dark ? #70ceb2 : root.accent; }
                                     Text {
@@ -519,7 +522,7 @@ export component AppWindow inherits Window {
                                             return reject;
                                         }
                                     }
-                                    choose := TouchArea { enabled: !root.reader-busy; mouse-cursor: pointer;
+                                    article-hit := TouchArea { enabled: !root.reader-busy; mouse-cursor: pointer;
                                         clicked => { root.reader-action("open", row.key); } }
                                 }
                             }
@@ -629,7 +632,8 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 vertical-stretch: 1; spacing: 12px;
                 Rectangle {
-                    width: min(310px, root.width * 0.32); border-radius: 12px; background: root.panel;
+                    min-width: 236px; preferred-width: 280px; max-width: 310px;
+                    horizontal-stretch: 0.5; border-radius: 12px; background: root.panel;
                     VerticalLayout {
                         padding: 12px; spacing: 10px;
                         HorizontalLayout {
