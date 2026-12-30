@@ -1,36 +1,39 @@
-# Antariksa Blood Browser Preview
+# Antarikṣa Blood Browser Preview
 
-This is the first installable native UI preview built with Blood and Blood's native UI package.
+A native desktop browser-workspace prototype built with Blood and Blood's native UI package.
+
+## Interface in this build
+
+- Browser chrome with a tab strip, active-tab styling, navigation controls and route display.
+- Up to four independent preview tabs with tab switching and new-tab actions.
+- Workspace sidebar with Browse, Bookmarks, History, Downloads and Settings sections.
+- Start workspace with shortcuts to Search, Offline Reader and Engine Lab.
+- Bookmarks and session-history panels, including basic counter actions.
+- Private-session indicator and toggle.
+- Page zoom controls and status bar.
+- Responsive dark workspace layout using native Blood UI components.
 
 ## Install on Windows
 
-1. Extract this ZIP.
-2. Right-click PowerShell and choose Open (administrator rights are not required).
+1. Extract the release ZIP.
+2. Open PowerShell in the extracted folder.
 3. Run:
 
        powershell -ExecutionPolicy Bypass -File .\install.ps1
 
-4. Launch **Antariksa Blood Preview** from the Start Menu.
+4. Launch **Antarikṣa Blood Preview** from the Start Menu.
 
-To remove it, run `uninstall.ps1` from the extracted folder:
+To remove it, run:
 
        powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
 
-You can also run Antariksa.exe directly without installing it.
+You can also run `Antariksa.exe` directly without installing it.
 
-## Current scope
+## Important limitations
 
-- Native desktop window rendered through Blood pkg/ui.
-- Browser-style toolbar, tab counter, route display and collapsible library rail.
-- Four navigable local preview routes.
-- Reload interaction counter.
-- Dark, compact workspace styling.
+This is a substantially expanded native interface prototype, **not yet a functioning web browser**. The route display is not an editable address bar. Tabs and library counters are in-memory UI state only; they are not persisted. The interface does not yet fetch remote URLs, render arbitrary HTML/CSS, execute page JavaScript, download files or provide real browser history/bookmark storage.
 
-## Important limitation
-
-This is an installable UI preview, not yet a functioning web browser. It does not fetch remote URLs, render arbitrary HTML/CSS, execute JavaScript, persist tabs or bookmarks, or provide network access. The route bar is intentionally a preview label, not an address input. The UI clearly indicates that the browser engine is not connected.
-
-The next stages are Blood URL parsing, HTML tokenization/DOM, CSS cascade/layout, a network stack reviewed independently, and an isolated V8-Blood worker. Page JavaScript stays disabled until the worker can be sandboxed and resource-limited.
+The engine roadmap remains staged: URL parsing and navigation policy, HTML tokenization and DOM, CSS cascade/layout, reviewed network transport and resource cache, then an isolated V8-Blood execution worker. Remote scripts remain disabled until the execution worker has a defensible sandbox and resource limits.
 
 ## Build on Windows
 
@@ -39,7 +42,10 @@ Install Blood 0.0.26 Windows x86-64 and Visual Studio Build Tools with the C++ w
 From this directory:
 
     blood pkg update
+    blood check antariksa.browser.main
+    blood test antariksa.browser.main
+    blood lint antariksa.browser.main
     blood build antariksa.browser.main -o Antariksa.exe
     .\Antariksa.exe
 
-The GitHub Actions workflow checks/tests/lints the package, builds the executable and uploads a ZIP containing the executable, installer and uninstaller.
+The GitHub Actions workflow validates the package, builds the executable and uploads a ZIP containing the executable, installer and uninstaller.
