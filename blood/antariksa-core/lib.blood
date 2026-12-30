@@ -1,6 +1,7 @@
 namespace antariksa_core
 
 /// Explicit resource budgets for a browser document pipeline.
+@derive(Copy)
 pub struct DocumentLimits {
     pub max_html_bytes: u64,
     pub max_nodes: u64,
