@@ -4,7 +4,7 @@ namespace antariksa.browser
 enum Msg {
     Back, Forward, Reload, Home, NewTab,
     Tab0, Tab1, Tab2, Tab3,
-    ShowBrowser, ShowBookmarks, ShowHistory, ShowDownloads, ShowSettings,
+    ShowBrowser, ToggleSidebar, ShowBookmarks, ShowHistory, ShowDownloads, ShowSettings,
     OpenSearch, OpenReader, OpenEngine, TogglePrivate, ZoomIn, ZoomOut,
     AddBookmark, ClearHistory,
 }
@@ -39,7 +39,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     let small = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(t.muted) })
     let muted = v.style(ui.Style { color: .Some(t.muted) })
     let card = v.style(ui.Style { radius: 12.0, corners: .Squircle, bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border), clip_children: true })
-    let active = v.style(ui.Style { radius: 8.0, corners: .Squircle, bg: .Some(t.surface_raised), border_w: 1.0, border: .Some(t.border) })
+    let active = v.style(ui.Style { radius: 8.0, corners: .Squircle, bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border) })
     let accent = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x91B9FF, 1.0)), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD) })
     let p = s.pages[s.active_tab]
     v.col("root", ui.Box { h: .Fill, gap: 9.0, style: root }) { mut v =>
@@ -88,7 +88,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                     v.space()
                     v.text("ecosystem", "AKṢAYA ECOSYSTEM", small)
                     v.text("ecosystem-note", "Search and knowledge services will connect here.", muted)
-                    v.button("collapse", "Hide sidebar", .ShowBrowser)
+                    v.button("collapse", "Hide sidebar", .ToggleSidebar)
                 }
             }
             v.col("main", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
@@ -100,7 +100,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                         if p == 0 {
                             v.text("hero-label", "A workspace for an open web", title)
                             v.text("hero-sub", "Explore your own tools, local knowledge and independent services from one place.", muted)
-                            v.row("quick-actions", ui.Box { gap: 8.0, wrap: true }) { mut v =>
+                            v.row("quick-actions", ui.Box { gap: 8.0 }) { mut v =>
                                 v.button("quick-search", "⌕  Search workspace", .OpenSearch)
                                 v.button("quick-reader", "▤  Offline reader", .OpenReader)
                                 v.button("quick-engine", "◇  Engine lab", .OpenEngine)
@@ -223,7 +223,8 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Tab1 => { if s.tab_count > 1 { s.active_tab = 1; s.panel = 0 } }
         .Tab2 => { if s.tab_count > 2 { s.active_tab = 2; s.panel = 0 } }
         .Tab3 => { if s.tab_count > 3 { s.active_tab = 3; s.panel = 0 } }
-        .ShowBrowser => { s.panel = 0; s.show_sidebar = !s.show_sidebar }
+        .ShowBrowser => s.panel = 0
+        .ToggleSidebar => s.show_sidebar = !s.show_sidebar
         .ShowBookmarks => s.panel = 1
         .ShowHistory => s.panel = 2
         .ShowDownloads => s.panel = 3
