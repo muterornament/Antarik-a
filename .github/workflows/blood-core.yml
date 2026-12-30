@@ -31,7 +31,7 @@ jobs:
           blood toolchain default 0.0.25
           blood --version
       - name: Check, test and lint Antariksa core
-        working-directory: blood/akshaya-core
+        working-directory: blood/antariksa-core
         run: |
           blood check
           blood test
