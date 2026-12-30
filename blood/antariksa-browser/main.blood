@@ -1,0 +1,248 @@
+namespace antariksa.browser
+
+@derive(Copy, Eq)
+enum Msg {
+    Back, Forward, Reload, Home, NewTab,
+    Tab0, Tab1, Tab2, Tab3,
+    ShowBrowser, ToggleSidebar, ShowBookmarks, ShowHistory, ShowDownloads, ShowSettings,
+    OpenSearch, OpenReader, OpenEngine, TogglePrivate, ZoomIn, ZoomOut,
+    AddBookmark, ClearHistory,
+}
+
+@derive(Copy)
+struct State {
+    pages: [u64; 4] = [0, 1, 2, 3],
+    active_tab: u64 = 0,
+    tab_count: u64 = 2,
+    panel: u64 = 0,
+    show_sidebar: bool = true,
+    private_mode: bool = false,
+    zoom: u64 = 100,
+    reload_count: u64 = 0,
+    bookmark_count: u64 = 3,
+    history_count: u64 = 4,
+}
+
+const PAGE_NAMES: [str; 4] = ["Akṣaya Start", "Search Workspace", "Offline Reader", "Engine Lab"]
+const PAGE_ROUTES: [str; 4] = ["antariksa://start", "antariksa://search", "antariksa://reader", "antariksa://engine"]
+const PAGE_DESCRIPTIONS: [str; 4] = [
+    "Your independent starting point. Search, read, organize and build without depending on a third-party browser shell.",
+    "A dedicated search workspace for Akṣaya. Search providers and live indexing are not connected in this preview.",
+    "A focused reading space for locally saved pages, documents and research. Local file integration is coming next.",
+    "The browser engine workbench: URL handling, HTML, CSS, networking and the isolated V8-Blood runtime.",
+]
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(14.0) })
+    let title = v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD) })
+    let small = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(t.muted) })
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    let card = v.style(ui.Style { radius: 12.0, corners: .Squircle, bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border), clip_children: true })
+    let active = v.style(ui.Style { radius: 8.0, corners: .Squircle, bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border) })
+    let accent = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x91B9FF, 1.0)), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD) })
+    let p = s.pages[s.active_tab]
+    v.col("root", ui.Box { h: .Fill, gap: 9.0, style: root }) { mut v =>
+        v.row("brandbar", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.text("brand", "ANTARIKṢA", title)
+            v.text("edition", "INDEPENDENT WEB WORKSPACE", accent)
+            v.space()
+            if s.private_mode { v.text("private", "PRIVATE SESSION", accent) }
+            v.button("private-toggle", if s.private_mode { "Exit private" } else { "Private" }, .TogglePrivate)
+        }
+        v.row("tabstrip", ui.Box { align: .Center, gap: 5.0 }) { mut v =>
+            for i in 0..s.tab_count {
+                let tab_style = if s.active_tab == i { active } else { card }
+                let tab_name = PAGE_NAMES[s.pages[i]]
+                v.row_ix(i, ui.Box { w: .Fixed(185.0), gap: 5.0, align: .Center, style: tab_style, pad: ui.Insets.xy(9.0, 7.0) }) { mut v =>
+                    if i == 0 { v.button("select", "●  \${tab_name}", .Tab0) }
+                    if i == 1 { v.button("select", "●  \${tab_name}", .Tab1) }
+                    if i == 2 { v.button("select", "●  \${tab_name}", .Tab2) }
+                    if i == 3 { v.button("select", "●  \${tab_name}", .Tab3) }
+                }
+            }
+            v.button("new-tab", "+", .NewTab)
+            v.space()
+            v.text("tab-count", "\${s.tab_count} / 4 tabs", muted)
+        }
+        v.row("navigation", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            v.button("back", "←", .Back)
+            v.button("forward", "→", .Forward)
+            v.button("reload", "↻", .Reload)
+            v.button("home", "Home", .Home)
+            v.col("location", ui.Box { h: .Fixed(42.0), style: card, pad: ui.Insets.xy(14.0, 7.0), gap: 2.0 }) { mut v =>
+                v.text("location", PAGE_ROUTES[p], ui.StyleId.none())
+                v.text("location-hint", "Preview route · remote navigation not connected", small)
+            }
+            v.button("bookmark", "☆", .AddBookmark)
+        }
+        v.row("workspace", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+            if s.show_sidebar {
+                v.col("sidebar", ui.Box { w: .Fixed(184.0), h: .Fill, gap: 6.0, style: card, pad: ui.Insets.all(10.0) }) { mut v =>
+                    v.text("sidebar-heading", "WORKSPACE", small)
+                    v.button("nav-browser", "⌂  Browse", .ShowBrowser)
+                    v.button("nav-bookmarks", "☆  Bookmarks · \${s.bookmark_count}", .ShowBookmarks)
+                    v.button("nav-history", "◷  History · \${s.history_count}", .ShowHistory)
+                    v.button("nav-downloads", "↓  Downloads", .ShowDownloads)
+                    v.button("nav-settings", "⚙  Settings", .ShowSettings)
+                    v.space()
+                    v.text("ecosystem", "AKṢAYA ECOSYSTEM", small)
+                    v.text("ecosystem-note", "Search and knowledge services will connect here.", muted)
+                    v.button("collapse", "Hide sidebar", .ToggleSidebar)
+                }
+            }
+            v.col("main", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+                if s.panel == 0 {
+                    v.col("hero", ui.Box { style: card, pad: ui.Insets.all(22.0), gap: 10.0 }) { mut v =>
+                        v.text("hero-kicker", "ANTARIKṢA · BLOOD EDITION", accent)
+                        v.text("hero-title", PAGE_NAMES[p], title)
+                        v.text("hero-description", PAGE_DESCRIPTIONS[p], ui.StyleId.none())
+                        if p == 0 {
+                            v.text("hero-label", "A workspace for an open web", title)
+                            v.text("hero-sub", "Explore your own tools, local knowledge and independent services from one place.", muted)
+                            v.row("quick-actions", ui.Box { gap: 8.0 }) { mut v =>
+                                v.button("quick-search", "⌕  Search workspace", .OpenSearch)
+                                v.button("quick-reader", "▤  Offline reader", .OpenReader)
+                                v.button("quick-engine", "◇  Engine lab", .OpenEngine)
+                            }
+                        }
+                        if p == 1 {
+                            v.text("search-title", "Search Akṣaya", title)
+                            v.text("search-note", "The search UI is staged here; connect the Akṣaya query API to enable live results.", muted)
+                            v.button("search-demo", "View engine integration status", .OpenEngine)
+                        }
+                        if p == 2 {
+                            v.text("reader-title", "Reading list", title)
+                            v.text("reader-1", "No saved pages are available in this preview.", muted)
+                            v.text("reader-2", "The local library and file reader will populate this area.", muted)
+                        }
+                        if p == 3 {
+                            v.text("engine-title", "Engine components", title)
+                            v.text("engine-1", "01  URL parser and navigation policy", ui.StyleId.none())
+                            v.text("engine-2", "02  HTML tokenizer and DOM tree", ui.StyleId.none())
+                            v.text("engine-3", "03  CSS cascade and layout", ui.StyleId.none())
+                            v.text("engine-4", "04  Network transport and resource cache", ui.StyleId.none())
+                            v.text("engine-5", "05  Isolated V8-Blood execution worker", ui.StyleId.none())
+                        }
+                    }
+                    v.row("dashboard", ui.Box { gap: 10.0 }) { mut v =>
+                        v.col("continue-card", ui.Box { h: .Fill, style: card, pad: ui.Insets.all(14.0), gap: 6.0 }) { mut v =>
+                            v.text("card-label", "YOUR SPACE", small)
+                            v.text("card-title", "Bookmarks", title)
+                            v.text("card-copy", "\${s.bookmark_count} starter entries · local persistence pending", muted)
+                            v.button("open-bookmarks", "Open library", .ShowBookmarks)
+                        }
+                        v.col("privacy-card", ui.Box { h: .Fill, style: card, pad: ui.Insets.all(14.0), gap: 6.0 }) { mut v =>
+                            v.text("card-label", "PRIVACY", small)
+                            v.text("privacy-title", if s.private_mode { "Private session active" } else { "Standard session" }, title)
+                            v.text("privacy-copy", "No remote page scripts execute in this preview.", muted)
+                            v.button("privacy-action", "Change session", .TogglePrivate)
+                        }
+                        v.col("zoom-card", ui.Box { h: .Fill, style: card, pad: ui.Insets.all(14.0), gap: 6.0 }) { mut v =>
+                            v.text("card-label", "VIEW", small)
+                            v.text("zoom-title", "\${s.zoom}% zoom", title)
+                            v.row("zoom-actions", ui.Box { gap: 6.0 }) { mut v =>
+                                v.button("zoom-out", "−", .ZoomOut)
+                                v.button("zoom-in", "+", .ZoomIn)
+                            }
+                        }
+                    }
+                }
+                if s.panel == 1 {
+                    v.col("bookmarks-panel", ui.Box { style: card, h: .Fill, pad: ui.Insets.all(20.0), gap: 12.0 }) { mut v =>
+                        v.text("panel-kicker", "YOUR LIBRARY", accent)
+                        v.text("panel-title", "Bookmarks", title)
+                        v.text("panel-description", "Saved destinations will appear here when local storage is connected.", muted)
+                        v.text("bookmark-a", "☆  Akṣaya Start", ui.StyleId.none())
+                        v.text("bookmark-b", "☆  Search Workspace", ui.StyleId.none())
+                        v.text("bookmark-c", "☆  Browser Engine Lab", ui.StyleId.none())
+                        v.button("bookmark-add", "Add current page", .AddBookmark)
+                    }
+                }
+                if s.panel == 2 {
+                    v.col("history-panel", ui.Box { style: card, h: .Fill, pad: ui.Insets.all(20.0), gap: 12.0 }) { mut v =>
+                        v.text("panel-kicker", "YOUR ACTIVITY", accent)
+                        v.text("panel-title", "History", title)
+                        v.text("panel-description", "This preview keeps only a session counter; persistent history is not enabled.", muted)
+                        v.text("history-a", "Today · Akṣaya Start", ui.StyleId.none())
+                        v.text("history-b", "Today · Search Workspace", ui.StyleId.none())
+                        v.text("history-c", "Today · Offline Reader", ui.StyleId.none())
+                        v.button("history-clear", "Clear session history", .ClearHistory)
+                    }
+                }
+                if s.panel == 3 {
+                    v.col("downloads-panel", ui.Box { style: card, h: .Fill, pad: ui.Insets.all(20.0), gap: 12.0 }) { mut v =>
+                        v.text("panel-kicker", "FILE TRANSFERS", accent)
+                        v.text("panel-title", "Downloads", title)
+                        v.text("downloads-empty", "No downloads yet", title)
+                        v.text("downloads-copy", "Downloads become available after the network and file-permission layers are implemented.", muted)
+                    }
+                }
+                if s.panel == 4 {
+                    v.col("settings-panel", ui.Box { style: card, h: .Fill, pad: ui.Insets.all(20.0), gap: 12.0 }) { mut v =>
+                        v.text("panel-kicker", "PREFERENCES", accent)
+                        v.text("panel-title", "Settings", title)
+                        v.text("settings-general", "General", title)
+                        v.text("settings-zoom", "Page zoom: \${s.zoom}%", ui.StyleId.none())
+                        v.row("settings-zoom-actions", ui.Box { gap: 6.0 }) { mut v =>
+                            v.button("settings-zoom-out", "−", .ZoomOut)
+                            v.button("settings-zoom-in", "+", .ZoomIn)
+                        }
+                        v.text("settings-privacy", "Privacy", title)
+                        v.button("settings-private", if s.private_mode { "Disable private session" } else { "Enable private session" }, .TogglePrivate)
+                        v.text("settings-engine", "Engine: not connected · Blood native UI only", muted)
+                    }
+                }
+                v.row("statusbar", ui.Box { align: .Center, style: card, pad: ui.Insets.xy(10.0, 7.0) }) { mut v =>
+                    v.text("status-left", "●  LOCAL PREVIEW", accent)
+                    v.space()
+                    v.text("status-reloads", "Reloads \${s.reload_count}", muted)
+                    v.text("status-zoom", "\${s.zoom}%", muted)
+                    v.text("status-right", "ENGINE OFFLINE", small)
+                }
+            }
+        }
+    }
+}
+
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Back => { if s.pages[s.active_tab] > 0 { s.pages[s.active_tab] -= 1 } }
+        .Forward => { if s.pages[s.active_tab] < 3 { s.pages[s.active_tab] += 1 } }
+        .Reload => s.reload_count += 1
+        .Home => { s.pages[s.active_tab] = 0; s.panel = 0 }
+        .NewTab => {
+            if s.tab_count < 4 {
+                s.pages[s.tab_count] = 0
+                s.active_tab = s.tab_count
+                s.tab_count += 1
+                s.panel = 0
+            }
+        }
+        .Tab0 => { s.active_tab = 0; s.panel = 0 }
+        .Tab1 => { if s.tab_count > 1 { s.active_tab = 1; s.panel = 0 } }
+        .Tab2 => { if s.tab_count > 2 { s.active_tab = 2; s.panel = 0 } }
+        .Tab3 => { if s.tab_count > 3 { s.active_tab = 3; s.panel = 0 } }
+        .ShowBrowser => s.panel = 0
+        .ToggleSidebar => s.show_sidebar = !s.show_sidebar
+        .ShowBookmarks => s.panel = 1
+        .ShowHistory => s.panel = 2
+        .ShowDownloads => s.panel = 3
+        .ShowSettings => s.panel = 4
+        .OpenSearch => { s.pages[s.active_tab] = 1; s.panel = 0 }
+        .OpenReader => { s.pages[s.active_tab] = 2; s.panel = 0 }
+        .OpenEngine => { s.pages[s.active_tab] = 3; s.panel = 0 }
+        .TogglePrivate => s.private_mode = !s.private_mode
+        .ZoomIn => { if s.zoom < 150 { s.zoom += 10 } }
+        .ZoomOut => { if s.zoom > 60 { s.zoom -= 10 } }
+        .AddBookmark => s.bookmark_count += 1
+        .ClearHistory => s.history_count = 0
+    }
+    move cmds
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } {
+        ui.run("Antarikṣa · Independent Browser", 1280.0, 820.0, State {}, draw, on)
+    }
+}

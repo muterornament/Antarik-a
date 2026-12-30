@@ -1,0 +1,60 @@
+name: Blood browser preview (Windows)
+
+on:
+  push:
+    branches: [blood-migration]
+    paths:
+      - "blood/**"
+      - ".github/workflows/blood-browser-windows.yml"
+  pull_request:
+    branches: [blood-migration, main]
+    paths:
+      - "blood/**"
+      - ".github/workflows/blood-browser-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-preview:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood 0.0.26
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/v0.0.26/tools/install/install.ps1 -OutFile install-blood.ps1
+          pwsh -File .\install-blood.ps1 -Version 0.0.26
+          "$env:LOCALAPPDATA\Programs\Blood\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Verify compiler
+        shell: pwsh
+        run: blood --version
+      - name: Resolve dependencies
+        working-directory: blood/antariksa-browser
+        shell: pwsh
+        run: blood pkg update
+      - name: Check and test browser package
+        working-directory: blood/antariksa-browser
+        shell: pwsh
+        run: |
+          blood check
+          blood test
+          blood lint
+      - name: Build native browser preview
+        working-directory: blood/antariksa-browser
+        shell: pwsh
+        run: blood build antariksa.browser.main -o Antariksa.exe
+      - name: Package installable preview
+        working-directory: blood/antariksa-browser
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item Antariksa.exe, README.md, install.ps1, uninstall.ps1 dist/
+          Compress-Archive -Path dist\* -DestinationPath Antariksa-Blood-Preview-Windows-x64.zip -Force
+      - name: Upload installable preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: Antariksa-Blood-Preview-Windows-x64
+          path: blood/antariksa-browser/Antariksa-Blood-Preview-Windows-x64.zip
+          if-no-files-found: error
