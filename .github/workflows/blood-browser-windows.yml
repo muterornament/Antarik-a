@@ -45,13 +45,12 @@ jobs:
         working-directory: blood/antariksa-browser
         shell: pwsh
         run: blood build antariksa.browser.main -o Antariksa.exe
-      - name: Package preview
+      - name: Package installable preview
         working-directory: blood/antariksa-browser
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item Antariksa.exe dist/
-          Copy-Item README.md dist/
+          Copy-Item Antariksa.exe, README.md, install.ps1, uninstall.ps1 dist/
           Compress-Archive -Path dist\* -DestinationPath Antariksa-Blood-Preview-Windows-x64.zip -Force
       - name: Upload installable preview
         uses: actions/upload-artifact@v4
