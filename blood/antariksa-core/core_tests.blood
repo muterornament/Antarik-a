@@ -1,0 +1,31 @@
+namespace antariksa_core
+
+test "document limits accept configured boundaries" {
+    let limits = DocumentLimits {
+        max_html_bytes: 65536,
+        max_nodes: 4096,
+        max_depth: 128,
+        max_tabs: 8,
+        max_script_output_bytes: 16384,
+    }
+    assert accepts_document_size(65536, limits)
+    assert bounded_node_count(4096, limits) == 4096
+    assert bounded_tab_count(8, limits) == 8
+    assert accepts_script_output(16384, limits)
+    assert accepts_depth(128, limits)
+}
+
+test "document limits reject values above configured boundaries" {
+    let limits = DocumentLimits {
+        max_html_bytes: 65536,
+        max_nodes: 4096,
+        max_depth: 128,
+        max_tabs: 8,
+        max_script_output_bytes: 16384,
+    }
+    assert !accepts_document_size(65537, limits)
+    assert bounded_node_count(4097, limits) == 4096
+    assert bounded_tab_count(9, limits) == 8
+    assert !accepts_script_output(16385, limits)
+    assert !accepts_depth(129, limits)
+}
