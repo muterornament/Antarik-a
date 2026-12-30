@@ -1,0 +1,105 @@
+namespace antariksa.browser
+
+@derive(Copy, Eq)
+enum Msg { Back, Forward, Reload, Home, ToggleLibrary, NewTab, OpenSearch }
+
+@derive(Copy)
+struct State {
+    page: u64 = 0,
+    tab_count: u64 = 1,
+    show_library: bool = false,
+    reload_count: u64 = 0,
+}
+
+const PAGES: [str; 4] = [
+    "Akshaya Start", "Search Workspace", "Offline Reader", "Browser Engine Lab",
+]
+const DESCRIPTIONS: [str; 4] = [
+    "A native Blood desktop shell for the Akshaya and Antariksa ecosystem.",
+    "Search integration is being migrated to Blood. This screen is a UI preview.",
+    "Offline reading and saved-page integration will connect in a later stage.",
+    "HTML, CSS, networking and V8-Blood are separate milestones. No remote page is executed yet.",
+]
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(18.0) })
+    let title = v.style(ui.Style { font: ui.Font.sized(19.0, ui.FACE_SEMIBOLD) })
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    let card = v.style(ui.Style {
+        radius: 12.0, corners: .Squircle, bg: .Some(t.surface),
+        border_w: 1.0, border: .Some(t.border), clip_children: true,
+    })
+    let accent = v.style(ui.Style {
+        color: .Some(ui.Color.from_rgb(0x8DB7FF, 1.0)),
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
+    })
+    let page = s.page % 4
+    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
+        v.row("topbar", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.text("brand", "ANTARIKṢA", title)
+            v.text("edition", "BLOOD EDITION · PREVIEW", accent)
+            v.space()
+            v.text("tabs", "${s.tab_count} tab(s)", muted)
+        }
+        v.row("toolbar", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            v.button("back", "←", .Back)
+            v.button("forward", "→", .Forward)
+            v.button("reload", "↻", .Reload)
+            v.button("home", "Home", .Home)
+            v.button("library", "Library", .ToggleLibrary)
+            v.button("newtab", "+", .NewTab)
+        }
+        v.col("address", ui.Box { gap: 4.0, style: card, pad: ui.Insets.all(10.0) }) { mut v =>
+            v.text("address-label", "CURRENT PREVIEW ROUTE", muted)
+            v.text("address-value", "antariksa://start/${page}", ui.StyleId.none())
+        }
+        v.row("body", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+            v.col("content", ui.Box { h: .Fill, gap: 12.0, style: card, pad: ui.Insets.all(20.0) }) { mut v =>
+                v.text("eyebrow", "INDEPENDENT BROWSER PROJECT", accent)
+                v.text("page-title", PAGES[page], title)
+                v.text("description", DESCRIPTIONS[page], ui.StyleId.none())
+                v.space()
+                v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
+                    v.button("search", "Open search preview", .OpenSearch)
+                    v.button("home-action", "Start page", .Home)
+                }
+                v.text("reloads", "Reload requests: ${s.reload_count}", muted)
+            }
+            if s.show_library {
+                v.col("side", ui.Box { w: .Fixed(190.0), h: .Fill, gap: 10.0, style: card, pad: ui.Insets.all(12.0) }) { mut v =>
+                    v.text("library-title", "Your library", title)
+                    v.text("bookmark-1", "☆  Saved pages", ui.StyleId.none())
+                    v.text("bookmark-2", "◷  Reading list", ui.StyleId.none())
+                    v.text("bookmark-3", "⌕  Search history", ui.StyleId.none())
+                    v.space()
+                    v.text("library-note", "Local library integration is next.", muted)
+                }
+            }
+        }
+        v.row("footer", ui.Box { align: .Center }) { mut v =>
+            v.text("status", "BLOOD NATIVE UI · ENGINE NOT CONNECTED", muted)
+            v.space()
+            v.text("status-right", "No remote scripts executed", accent)
+        }
+    }
+}
+
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Back => { if s.page > 0 { s.page -= 1 } }
+        .Forward => { if s.page < 3 { s.page += 1 } }
+        .Reload => s.reload_count += 1
+        .Home => s.page = 0
+        .ToggleLibrary => s.show_library = !s.show_library
+        .NewTab => s.tab_count += 1
+        .OpenSearch => s.page = 1
+    }
+    move cmds
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } {
+        ui.run("Antariksa · Blood Browser Preview", 1040.0, 720.0, State {}, draw, on)
+    }
+}
