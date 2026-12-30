@@ -1,0 +1,35 @@
+namespace antariksa_core
+
+/// Explicit resource budgets for a browser document pipeline.
+pub struct DocumentLimits {
+    pub max_html_bytes: u64,
+    pub max_nodes: u64,
+    pub max_depth: u64,
+    pub max_tabs: u64,
+    pub max_script_output_bytes: u64,
+}
+
+/// Reject a document before parsing if it exceeds the input budget.
+pub fn accepts_document_size(input_bytes: u64, limits: DocumentLimits) -> bool {
+    input_bytes <= limits.max_html_bytes
+}
+
+/// Clamp a projected node count to the renderer's configured budget.
+pub fn bounded_node_count(requested: u64, limits: DocumentLimits) -> u64 {
+    if requested < limits.max_nodes { requested } else { limits.max_nodes }
+}
+
+/// Clamp the number of open tabs to the configured budget.
+pub fn bounded_tab_count(requested: u64, limits: DocumentLimits) -> u64 {
+    if requested < limits.max_tabs { requested } else { limits.max_tabs }
+}
+
+/// Reject script output that exceeds the isolated worker protocol budget.
+pub fn accepts_script_output(output_bytes: u64, limits: DocumentLimits) -> bool {
+    output_bytes <= limits.max_script_output_bytes
+}
+
+/// Reject a nesting depth that would exceed the parser/layout budget.
+pub fn accepts_depth(depth: u64, limits: DocumentLimits) -> bool {
+    depth <= limits.max_depth
+}
